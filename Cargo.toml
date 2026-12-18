@@ -24,6 +24,8 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_Fil
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 getrandom = "0.3"
 tempfile = "3"
+regex = "1"
+roxmltree = "0.21"
 sdm-engine = { path = "crates/sdm-engine" }
 sdm-core = { path = "crates/sdm-core" }
 sdm-api = { path = "crates/sdm-api" }

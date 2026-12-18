@@ -2,6 +2,7 @@
 
 mod cli;
 mod extras;
+mod feeds;
 mod fmt;
 mod inbox;
 mod tray;
@@ -151,6 +152,7 @@ fn main() -> Result<()> {
     wire_list(&app, &view, &shared);
     wire_add(&app, &view, &shared);
     wire_torrents(&app, &view, &shared);
+    feeds::wire(&app, &view);
     wire_prefs(&app, &view);
     wire_queues(&app, &view);
     extras::wire(&app, &view);
@@ -1773,6 +1775,10 @@ fn load_prefs(app: &AppWindow, manager: &Arc<Manager>) {
     p.set_torrent_up_kb(s.torrent.upload_limit_kbs.to_string().into());
     p.set_torrent_down_kb(s.torrent.download_limit_kbs.to_string().into());
     p.set_torrent_meta_secs(s.torrent.metadata_timeout_secs.to_string().into());
+    p.set_torrent_remove_done(s.torrent.remove_on_limit);
+    p.set_torrent_webhook(s.torrent.discord_webhook.as_str().into());
+    p.set_feeds_on(s.torrent.rss_enabled);
+    p.set_feeds_minutes(s.torrent.rss_poll_minutes.to_string().into());
     p.set_search_hide_adult(s.search.hide_adult);
     p.set_search_min_seeds(s.search.min_seeds.to_string().into());
     p.set_search_limit(s.search.results_limit.to_string().into());
@@ -1914,10 +1920,17 @@ fn save_prefs(app: &AppWindow, manager: &Arc<Manager>) -> Result<(), String> {
     s.torrent.listen_port = parse_num(&p.get_torrent_port(), "Torrent port", 0, 65535)? as u16;
     s.torrent.seed_enabled = p.get_torrent_seed_on();
     s.torrent.max_ratio = p.get_torrent_max_ratio().trim().parse::<f32>().unwrap_or(0.0).clamp(0.0, 100.0);
-    s.torrent.max_seed_minutes = parse_num(&p.get_torrent_max_seed_min(), "Max seed minutes", 0, 100_000).unwrap_or(0) as u32;
+    s.torrent.max_seed_minutes = parse_num(&p.get_torrent_max_seed_min(), "Minutes to seed", 0, 100_000)? as u32;
     s.torrent.upload_limit_kbs = parse_num(&p.get_torrent_up_kb(), "Torrent upload limit", 0, 10_000_000)?;
     s.torrent.download_limit_kbs = parse_num(&p.get_torrent_down_kb(), "Torrent download limit", 0, 10_000_000)?;
-    s.torrent.metadata_timeout_secs = parse_num(&p.get_torrent_meta_secs(), "Metadata wait", 15, 600).unwrap_or(120);
+    s.torrent.metadata_timeout_secs = parse_num(&p.get_torrent_meta_secs(), "The wait for a magnet's file list", 15, 600)?;
+    s.torrent.remove_on_limit = p.get_torrent_remove_done();
+    s.torrent.discord_webhook = p.get_torrent_webhook().trim().to_string();
+    if !s.torrent.discord_webhook.is_empty() {
+        sdm_core::notice::webhook(&s.torrent.discord_webhook).map_err(|e| format!("Discord message: {e}"))?;
+    }
+    s.torrent.rss_enabled = p.get_feeds_on();
+    s.torrent.rss_poll_minutes = parse_num(&p.get_feeds_minutes(), "Minutes between feed checks", 5, 10_080)? as u32;
     s.search.hide_adult = p.get_search_hide_adult();
     s.search.min_seeds = parse_num(&p.get_search_min_seeds(), "Minimum seeds", 0, 100_000).unwrap_or(0) as u32;
     s.search.results_limit = parse_num(&p.get_search_limit(), "Results limit", 10, 20000)? as usize;

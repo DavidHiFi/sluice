@@ -26,6 +26,7 @@ mod net;
 mod torrent;
 mod video;
 pub use limiter::SpeedLimiter;
+pub use torrent::delete_torrent_files;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ProxyConfig {
@@ -208,6 +209,10 @@ pub struct ResumeState {
     pub parts: Vec<Part>,
     /// HLS: index of the next segment to fetch.
     pub hls_next_segment: Option<u64>,
+    /// Torrent: its files, relative to `working_path`. One empty path means
+    /// `working_path` is the file itself.
+    #[serde(default)]
+    pub torrent_files: Vec<PathBuf>,
 }
 
 impl ResumeState {
@@ -264,6 +269,8 @@ pub enum EngineError {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Probed(ProbeInfo),
+    /// Torrent: where its files are being written. Save it, so a crash can still resume.
+    Placed(ResumeState),
     Progress(Progress),
     /// Sent once after `JobHandle::pause`; save it to resume later.
     Paused(ResumeState),
@@ -338,7 +345,7 @@ pub(crate) struct EngineInner {
     pub(crate) cfg: EngineConfig,
     pub(crate) client: reqwest::Client,
     pub(crate) hosts: Mutex<HashMap<String, HostStat>>,
-    pub(crate) torrent_session: tokio::sync::Mutex<Option<Arc<librqbit::Session>>>,
+    pub(crate) torrent_session: Arc<tokio::sync::Mutex<Option<torrent::SharedSession>>>,
 }
 
 impl EngineInner {
@@ -360,13 +367,31 @@ impl EngineInner {
 
 impl Engine {
     pub fn new(cfg: EngineConfig) -> Result<Self, EngineError> {
+        Self::with_session(cfg, Arc::default())
+    }
+
+    /// The same engine with new settings. Running torrents keep their client, so the new
+    /// one never fights the old one for the port.
+    pub fn reconfigured(&self, cfg: EngineConfig) -> Result<Self, EngineError> {
+        Self::with_session(cfg, self.inner.torrent_session.clone())
+    }
+
+    /// Puts this engine's torrent speed limits on torrents that are already running.
+    pub async fn apply_torrent_limits(&self) {
+        torrent::apply_limits(&self.inner).await;
+    }
+
+    fn with_session(
+        cfg: EngineConfig,
+        torrent_session: Arc<tokio::sync::Mutex<Option<torrent::SharedSession>>>,
+    ) -> Result<Self, EngineError> {
         let client = net::build_client(&cfg)?;
         Ok(Self {
             inner: Arc::new(EngineInner {
                 cfg,
                 client,
                 hosts: Mutex::new(HashMap::new()),
-                torrent_session: tokio::sync::Mutex::new(None),
+                torrent_session,
             }),
         })
     }

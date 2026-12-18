@@ -661,6 +661,7 @@ impl Job {
             validator: self.validator.clone(),
             parts: self.parts(),
             hls_next_segment: None,
+            torrent_files: Vec::new(),
         }
     }
 

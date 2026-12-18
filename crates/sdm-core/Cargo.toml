@@ -18,6 +18,8 @@ rusqlite.workspace = true
 windows.workspace = true
 chrono.workspace = true
 getrandom.workspace = true
+regex.workspace = true
+roxmltree.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

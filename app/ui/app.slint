@@ -184,6 +184,10 @@ export global Prefs {
     in-out property <string> torrent-up-kb;
     in-out property <string> torrent-down-kb;
     in-out property <string> torrent-meta-secs;
+    in-out property <bool> torrent-remove-done;
+    in-out property <string> torrent-webhook;
+    in-out property <bool> feeds-on;
+    in-out property <string> feeds-minutes;
     in-out property <bool> search-hide-adult;
     in-out property <string> search-min-seeds;
     in-out property <string> search-limit;
@@ -357,6 +361,57 @@ export global PluginBox {
     callback remove(int);
     callback install-from-url();
     callback install-from-file();
+}
+
+export struct FeedRow {
+    name: string,
+    url: string,
+    site: string,
+    problem: string,
+    watched: bool,
+}
+
+export struct RuleRow {
+    name: string,
+    about: string,
+    problem: string,
+    enabled: bool,
+}
+
+export global FeedBox {
+    in-out property <bool> open;
+    in property <[FeedRow]> feeds;
+    in property <[RuleRow]> rules;
+    in property <string> status;
+    in property <bool> busy;
+    in-out property <string> new-name;
+    in-out property <string> new-url;
+    // The rule being edited. `was` is its saved name, empty for a new one.
+    in-out property <bool> editing;
+    in-out property <string> was;
+    in-out property <string> name;
+    in-out property <string> want;
+    in-out property <string> avoid;
+    in-out property <string> episodes;
+    in-out property <string> wait-days;
+    in-out property <string> folder;
+    in-out property <bool> pattern;
+    in-out property <bool> once;
+    in-out property <bool> paused;
+    in property <[string]> categories;
+    in-out property <int> category;
+    in property <[FeedRow]> choices;
+    in property <string> error;
+    callback show();
+    callback check();
+    callback add-feed();
+    callback remove-feed(string);
+    callback new-rule();
+    callback edit-rule(string);
+    callback remove-rule(string);
+    callback toggle-rule(string, bool);
+    callback watch(int, bool);
+    callback save-rule();
 }
 
 export global Confirm {
@@ -1117,6 +1172,21 @@ component SettingsPage inherits Rectangle {
                             NumberField { text <=> Prefs.torrent-max-ratio; enabled: Prefs.torrent-seed-on; }
                         }
                         SettingRow {
+                            title: "Stop seeding after (minutes)";
+                            hint: "0 means no time limit.";
+                            NumberField { text <=> Prefs.torrent-max-seed-min; enabled: Prefs.torrent-seed-on; }
+                        }
+                        SettingRow {
+                            title: "Clear from the list after seeding";
+                            hint: "Your files stay.";
+                            Switch { checked <=> Prefs.torrent-remove-done; enabled: Prefs.torrent-seed-on; toggled => { Prefs.changed(); } }
+                        }
+                        SettingRow {
+                            title: "Wait for a magnet's file list (seconds)";
+                            hint: "From 15 to 600, then it tries once more.";
+                            NumberField { text <=> Prefs.torrent-meta-secs; }
+                        }
+                        SettingRow {
                             title: "Torrent download limit (KB/s)";
                             hint: "0 means unlimited.";
                             NumberField { text <=> Prefs.torrent-down-kb; }
@@ -1126,6 +1196,33 @@ component SettingsPage inherits Rectangle {
                             hint: "0 means unlimited.";
                             NumberField { text <=> Prefs.torrent-up-kb; }
                         }
+                        SettingRow {
+                            title: "Discord message for new torrents";
+                            hint: "Paste a Discord webhook address, or leave empty for none.";
+                            Field { text <=> Prefs.torrent-webhook; secret: true; max-width: 240px; edited => { Prefs.changed(); } }
+                        }
+                    }
+                }
+            }
+
+            if Prefs.tab == 0 || Prefs.tab == 2: Card {
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        SectionTitle { text: "FEEDS"; horizontal-stretch: 1; vertical-alignment: center; }
+                        Button { text: "Feeds and rules"; icon: Glyph.cog; clicked => { FeedBox.show(); } }
+                    }
+                    SettingRow {
+                        title: "Check feeds by themselves";
+                        hint: "Adds whatever your switched-on rules pick.";
+                        Switch { checked <=> Prefs.feeds-on; toggled => { Prefs.changed(); } }
+                    }
+                    SettingRow {
+                        title: "Minutes between checks";
+                        hint: "5 or more.";
+                        NumberField { text <=> Prefs.feeds-minutes; enabled: Prefs.feeds-on; }
                     }
                 }
             }
@@ -2492,6 +2589,192 @@ component PluginsDialog inherits Sheet {
     }
 }
 
+component FeedLine inherits Rectangle {
+    in property <string> name;
+    in property <string> about;
+    in property <string> problem;
+    height: 42px;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text { text: root.name; color: Mocha.text; font-size: Mocha.fs-body; overflow: elide; }
+            Text { text: root.problem != "" ? root.problem : root.about; color: root.problem != "" ? Mocha.red : Mocha.subtext0; font-size: Mocha.fs-small; overflow: elide; }
+        }
+        @children
+    }
+}
+
+component FeedList inherits Rectangle {
+    in property <int> count;
+    in property <string> empty;
+    in property <length> most: 180px;
+    height: min(root.most, max(50px, root.count * 46px + 8px));
+    background: Mocha.field;
+    border-radius: Mocha.r-box;
+    border-width: 2px;
+    border-color: Mocha.edge;
+    clip: true;
+    if root.count == 0: Text { text: root.empty; color: Mocha.subtext0; font-size: Mocha.fs-body; horizontal-alignment: center; vertical-alignment: center; }
+    flick := Flickable {
+        width: parent.width - 12px;
+        height: parent.height;
+        content-height: root.count * 46px + 8px;
+        @children
+    }
+    ScrollThumb {
+        x: parent.width - self.width - 2px;
+        y: 8px;
+        height: parent.height - 16px;
+        viewport-y <=> flick.content-y;
+        viewport-height: flick.content-height;
+        visible-height: flick.height;
+    }
+}
+
+component FeedsDialog inherits Sheet {
+    card-width: 680px;
+    dismiss => { FeedBox.open = false; }
+    HorizontalLayout {
+        spacing: 8px;
+        Text { text: "Feeds and rules"; font-size: Mocha.fs-title; font-weight: 600; color: Mocha.text; horizontal-stretch: 1; vertical-alignment: center; }
+        Button { text: "Check now"; icon: Glyph.refresh; enabled: !FeedBox.busy; clicked => { FeedBox.check(); } }
+    }
+    Text { text: FeedBox.status; color: Mocha.subtext1; font-size: Mocha.fs-small; wrap: word-wrap; }
+    SectionTitle { text: "FEEDS"; }
+    FeedList {
+        count: FeedBox.feeds.length;
+        empty: "No feeds yet. Add one below.";
+        most: max(96px, (root.height - 400px) / 2);
+        for f[i] in FeedBox.feeds: FeedLine {
+            x: 6px;
+            y: 4px + i * 46px;
+            width: parent.width - 18px;
+            name: f.name;
+            about: f.site;
+            problem: f.problem;
+            Button { text: ""; icon: Glyph.trash; danger: true; compact: true; tip: "Remove feed"; clicked => { FeedBox.remove-feed(f.url); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Field { text <=> FeedBox.new-name; placeholder: "Name"; max-width: 170px; }
+        Field { text <=> FeedBox.new-url; placeholder: "Feed address"; icon: Glyph.link; accepted => { FeedBox.add-feed(); } }
+        Button { text: "Add"; icon: Glyph.plus; enabled: FeedBox.new-url != ""; clicked => { FeedBox.add-feed(); } }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        SectionTitle { text: "RULES"; horizontal-stretch: 1; vertical-alignment: center; }
+        Button { text: "New rule"; icon: Glyph.plus; clicked => { FeedBox.new-rule(); } }
+    }
+    FeedList {
+        count: FeedBox.rules.length;
+        empty: "No rules yet. A rule picks what gets downloaded.";
+        most: max(96px, (root.height - 400px) / 2);
+        for r[i] in FeedBox.rules: FeedLine {
+            x: 6px;
+            y: 4px + i * 46px;
+            width: parent.width - 18px;
+            name: r.name;
+            about: r.about;
+            problem: r.problem;
+            Switch { checked: r.enabled; toggled(on) => { FeedBox.toggle-rule(r.name, on); } }
+            Button { text: ""; icon: Glyph.edit; compact: true; tip: "Edit rule"; clicked => { FeedBox.edit-rule(r.name); } }
+            Button { text: ""; icon: Glyph.trash; danger: true; compact: true; tip: "Remove rule"; clicked => { FeedBox.remove-rule(r.name); } }
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        Button { text: "Done"; primary: true; clicked => { FeedBox.open = false; } }
+    }
+}
+
+component RuleDialog inherits Sheet {
+    card-width: 600px;
+    dismiss => { FeedBox.editing = false; }
+    Text { text: FeedBox.was == "" ? "New rule" : "Edit rule"; font-size: Mocha.fs-title; font-weight: 600; color: Mocha.text; }
+    Rectangle {
+        height: min(fields.preferred-height, max(160px, root.height - 180px));
+        clip: true;
+        scroll := Flickable {
+            width: parent.width;
+            height: parent.height;
+            content-height: fields.preferred-height;
+            fields := VerticalLayout {
+                width: parent.width - 12px;
+                spacing: 8px;
+                Field { text <=> FeedBox.name; placeholder: "Rule name"; icon: Glyph.edit; }
+                Field { text <=> FeedBox.want; placeholder: FeedBox.pattern ? "Pattern the title must match" : "Title must contain, use | for either"; icon: Glyph.search; }
+                Field { text <=> FeedBox.avoid; placeholder: FeedBox.pattern ? "Pattern the title must not match" : "Title must not contain, use | for either"; icon: Glyph.close; }
+                SettingRow {
+                    title: "Only these episodes";
+                    hint: "Like 1x2;5-8;10-; for season 1, or empty for all.";
+                    Field { text <=> FeedBox.episodes; max-width: 200px; }
+                }
+                SettingRow {
+                    title: "Take each episode once";
+                    hint: "Skips other copies of an episode it already took.";
+                    Switch { checked <=> FeedBox.once; }
+                }
+                SettingRow {
+                    title: "Days to wait after a match";
+                    hint: "0 means no wait.";
+                    Field { text <=> FeedBox.wait-days; mono-digits: true; max-width: 110px; horizontal-stretch: 0; }
+                }
+                SettingRow {
+                    title: "Category";
+                    Dropdown { options: FeedBox.categories; current <=> FeedBox.category; }
+                }
+                SettingRow {
+                    title: "Save folder";
+                    hint: "Empty uses the torrent save folder.";
+                    Field { text <=> FeedBox.folder; max-width: 260px; }
+                }
+                SettingRow {
+                    title: "Add without starting";
+                    Switch { checked <=> FeedBox.paused; }
+                }
+                SettingRow {
+                    title: "Use patterns";
+                    hint: "Reads the two title boxes as regular expressions.";
+                    Switch { checked <=> FeedBox.pattern; }
+                }
+                SectionTitle { text: "FEEDS TO WATCH"; }
+                FeedList {
+                    count: FeedBox.choices.length;
+                    empty: "Add a feed first.";
+                    for f[i] in FeedBox.choices: FeedLine {
+                        x: 6px;
+                        y: 4px + i * 46px;
+                        width: parent.width - 18px;
+                        name: f.name;
+                        about: f.site;
+                        Switch { checked: f.watched; toggled(on) => { FeedBox.watch(i, on); } }
+                    }
+                }
+            }
+        }
+        ScrollThumb {
+            x: parent.width - self.width;
+            y: 0;
+            height: parent.height;
+            viewport-y <=> scroll.content-y;
+            viewport-height: scroll.content-height;
+            visible-height: scroll.height;
+        }
+    }
+    if FeedBox.error != "": Text { text: FeedBox.error; color: Mocha.red; font-size: Mocha.fs-body; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        Button { text: "Cancel"; clicked => { FeedBox.editing = false; } }
+        Button { text: "Save"; icon: Glyph.check; primary: true; clicked => { FeedBox.save-rule(); } }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "Seamless Download Manager";
     icon: @image-url("../assets/icon-128.png");
@@ -2593,6 +2876,8 @@ export component AppWindow inherits Window {
     if SiteBox.open: SiteDialog { }
     if PowerBox.open: PowerDialog { }
     if PluginBox.open: PluginsDialog { }
+    if FeedBox.open && !FeedBox.editing: FeedsDialog { }
+    if FeedBox.open && FeedBox.editing: RuleDialog { }
 
     if Ui.toast != "": Rectangle {
         x: (root.width - self.width) / 2;

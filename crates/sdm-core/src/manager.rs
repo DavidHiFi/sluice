@@ -283,10 +283,13 @@ struct State {
     active_queues: HashSet<i64>,
     recent: Vec<Recent>,
     engine: Option<Engine>,
+    /// Settings changed since `engine` was built; the next use builds a new one from it.
+    engine_outdated: bool,
     last_tick: Option<NaiveDateTime>,
     /// Downloads being stopped because their drive is too full, with the reason to show.
     no_space: HashMap<i64, String>,
     last_cleanup: Option<Instant>,
+    last_feed_check: Option<Instant>,
 }
 
 struct KeepAwake {
@@ -415,9 +418,11 @@ impl Manager {
             active_queues: HashSet::new(),
             recent: Vec::new(),
             engine: None,
+            engine_outdated: false,
             last_tick: None,
             no_space: HashMap::new(),
             last_cleanup: None,
+            last_feed_check: None,
         };
         let manager = Arc::new(Manager {
             data_dir,
@@ -471,6 +476,25 @@ impl Manager {
                 let Some(manager) = weak.upgrade() else { break };
                 manager.schedule_tick(Local::now().naive_local());
                 manager.clear_old_finished(now_ms(), false);
+                manager.check_feeds_if_due();
+            }
+        });
+    }
+
+    fn check_feeds_if_due(self: &Arc<Self>) {
+        {
+            let mut st = self.lock();
+            let torrent = &st.settings.torrent;
+            let every = Duration::from_secs(u64::from(torrent.rss_poll_minutes.max(5)) * 60);
+            if !torrent.rss_enabled || st.last_feed_check.is_some_and(|at| at.elapsed() < every) {
+                return;
+            }
+            st.last_feed_check = Some(Instant::now());
+        }
+        let manager = self.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = crate::rss::check(&manager).await {
+                tracing::warn!("the feeds could not be checked: {e}");
             }
         });
     }
@@ -649,7 +673,7 @@ impl Manager {
     }
 
     fn engine(&self, st: &mut State) -> Result<Engine> {
-        if let Some(engine) = &st.engine {
+        if let Some(engine) = st.engine.as_ref().filter(|_| !st.engine_outdated) {
             return Ok(engine.clone());
         }
         let defaults = EngineConfig::default();
@@ -665,8 +689,14 @@ impl Manager {
             torrent_download_limit_bps: s.torrent.download_limit_kbs.saturating_mul(1024),
             ..defaults
         };
-        let engine = Engine::new(cfg).map_err(|e| anyhow!("{e}"))?;
+        // Built from the old one, so torrents already running keep their client.
+        let engine = match &st.engine {
+            Some(old) => old.reconfigured(cfg),
+            None => Engine::new(cfg),
+        }
+        .map_err(|e| anyhow!("{e}"))?;
         st.engine = Some(engine.clone());
+        st.engine_outdated = false;
         Ok(engine)
     }
 
@@ -703,7 +733,7 @@ impl Manager {
             }
             if st.settings.skip_already_downloaded && !req.again {
                 let done = st.items.values().rev().find(|i| {
-                    i.status == Status::Completed && i.url == url && Path::new(&i.folder).join(&i.name).is_file()
+                    i.status == Status::Completed && i.url == url && Path::new(&i.folder).join(&i.name).exists()
                 });
                 if let Some(done) = done {
                     let path = Path::new(&done.folder).join(&done.name);
@@ -774,6 +804,15 @@ impl Manager {
                 self.persist_queue(&queue);
             }
             st.recent.push(Recent { key, at: now, id });
+            if effective_kind == SourceKind::Torrent && !st.settings.torrent.discord_webhook.trim().is_empty() {
+                let webhook = st.settings.torrent.discord_webhook.clone();
+                let (name, folder) = (st.items[&id].name.clone(), st.items[&id].folder.clone());
+                self.rt.spawn(async move {
+                    if let Err(e) = crate::notice::torrent_added(&webhook, &name, &folder).await {
+                        tracing::warn!("the Discord message about a new torrent did not go out: {e}");
+                    }
+                });
+            }
             (id, if req.start_queue { queue_id } else { None })
         };
         self.emit(ManagerEvent::Added(id));
@@ -954,6 +993,10 @@ impl Manager {
             let mut doomed: Vec<PathBuf> = Vec::new();
             if item.status == Status::Completed {
                 if delete_file {
+                    if let Some(state) = item.resume.clone().filter(|r| !r.torrent_files.is_empty()) {
+                        let _ = tokio::task::spawn_blocking(move || sdm_engine::delete_torrent_files(&state)).await;
+                        return;
+                    }
                     doomed.push(Path::new(&item.folder).join(&item.name));
                 }
             } else if delete_file || delete_partial {
@@ -961,7 +1004,17 @@ impl Manager {
                     Some(join) => join.await.ok().flatten(),
                     None => None,
                 };
-                if let Some(state) = live_state.or(item.resume.clone()) {
+                let state = live_state.or(item.resume.clone());
+                if item.kind == SourceKind::Torrent {
+                    // A torrent that has everything and is only seeding is not a partial file.
+                    if let Some(state) = state
+                        && (delete_file || state.total.is_none_or(|total| state.downloaded() < total))
+                    {
+                        let _ = tokio::task::spawn_blocking(move || sdm_engine::delete_torrent_files(&state)).await;
+                    }
+                    return;
+                }
+                if let Some(state) = state {
                     doomed.push(state.working_path);
                 }
                 doomed.push(Path::new(&item.folder).join(format!("{}{}", item.name, suffix)));
@@ -1159,6 +1212,13 @@ impl Manager {
             };
         }
         match event {
+            Event::Placed(state) => {
+                let item = st.items.get_mut(&id)?;
+                item.resume = Some(state);
+                let item = item.clone();
+                self.persist(&item);
+                None
+            }
             Event::Probed(info) => {
                 let suffix = st.settings.append_extension_to_incomplete_downloads.then(|| st.settings.temp_suffix.clone());
                 let item = st.items.get_mut(&id)?;
@@ -1275,7 +1335,12 @@ impl Manager {
                 self.finish_locked(st, id, |item| {
                     item.status = Status::Completed;
                     item.error = None;
-                    item.resume = None;
+                    // A torrent keeps its file list, so deleting it later takes its files only.
+                    item.resume = item.resume.take().filter(|r| !r.torrent_files.is_empty()).map(|r| ResumeState {
+                        working_path: done.path.clone(),
+                        file_name: done.file_name.clone(),
+                        ..r
+                    });
                     item.size = Some(done.size);
                     item.downloaded = done.size;
                     item.name = done.file_name.clone();
@@ -1286,6 +1351,19 @@ impl Manager {
                 });
                 self.emit(ManagerEvent::Done { id, ok: true });
                 self.after_finish(id, done.path.clone(), st.settings.clone());
+                let torrent = &st.settings.torrent;
+                if torrent.remove_on_limit
+                    && torrent.seed_enabled
+                    && (torrent.max_ratio > 0.0 || torrent.max_seed_minutes > 0)
+                    && st.items.get(&id).is_some_and(|i| i.kind == SourceKind::Torrent)
+                {
+                    let manager = self.clone();
+                    self.rt.spawn(async move {
+                        if let Err(e) = manager.remove(id, false) {
+                            tracing::warn!("a torrent that finished seeding stayed on the list: {e}");
+                        }
+                    });
+                }
                 if !queues_changed.is_empty() {
                     self.emit(ManagerEvent::QueuesChanged);
                 }
@@ -1350,7 +1428,18 @@ impl Manager {
                 || old.ignore_ssl_certificates != new.ignore_ssl_certificates
                 || old.dns_over_https != new.dns_over_https
             {
-                st.engine = None;
+                st.engine_outdated = true;
+            }
+            let (was, now) = (&old.torrent, &new.torrent);
+            if was.listen_port != now.listen_port
+                || was.upload_limit_kbs != now.upload_limit_kbs
+                || was.download_limit_kbs != now.download_limit_kbs
+            {
+                st.engine_outdated = true;
+                if st.engine.is_some() {
+                    let engine = self.engine(&mut st)?;
+                    self.rt.spawn(async move { engine.apply_torrent_limits().await });
+                }
             }
             self.limiter.set_rate(new.effective_speed_limit());
             self.pump(&mut st);
@@ -1783,6 +1872,109 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(!file.exists());
+    }
+
+    /// A folder torrent on disk: two files of its own, plus `keep.txt` the owner put there.
+    fn torrent_on_disk(dir: &Path) -> (DownloadItem, PathBuf) {
+        let pack = dir.join("Pack");
+        std::fs::create_dir_all(pack.join("sub")).unwrap();
+        for file in ["a.bin", "sub/b.bin", "keep.txt"] {
+            std::fs::write(pack.join(file), b"12345").unwrap();
+        }
+        let mut item = DownloadItem::new("magnet:?xt=urn:btih:00", dir.to_string_lossy(), "Pack");
+        item.kind = SourceKind::Torrent;
+        item.resume = Some(ResumeState {
+            file_name: "Pack".into(),
+            working_path: pack.clone(),
+            total: Some(10),
+            torrent_files: vec!["a.bin".into(), "sub/b.bin".into()],
+            ..ResumeState::default()
+        });
+        (item, pack)
+    }
+
+    fn saved(dir: &Path, item: &DownloadItem) -> Arc<Manager> {
+        Store::open(&dir.join("sdm.db")).unwrap().insert_download(item).unwrap();
+        Manager::open(dir.to_path_buf()).unwrap()
+    }
+
+    async fn gone(path: &Path) -> bool {
+        for _ in 0..50 {
+            if !path.exists() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn removing_a_finished_torrent_takes_only_its_own_files() {
+        for delete in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut item, pack) = torrent_on_disk(dir.path());
+            item.status = Status::Completed;
+            let m = saved(dir.path(), &item);
+            m.remove(m.list()[0].id, delete).unwrap();
+            if delete {
+                assert!(gone(&pack.join("sub")).await);
+                assert!(!pack.join("a.bin").exists());
+            } else {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert!(pack.join("a.bin").exists() && pack.join("sub/b.bin").exists());
+            }
+            assert!(pack.join("keep.txt").exists(), "someone else's file was deleted");
+        }
+    }
+
+    #[tokio::test]
+    async fn removing_an_unfinished_torrent_keeps_one_that_has_everything() {
+        for (have, stays) in [(4, false), (10, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut item, pack) = torrent_on_disk(dir.path());
+            item.status = Status::Paused;
+            item.resume.as_mut().unwrap().parts = vec![sdm_engine::Part { from: 0, to: 9, current: have }];
+            let m = saved(dir.path(), &item);
+            let mut s = m.settings();
+            s.delete_partial_file_on_cancellation = true;
+            m.update_settings(s).unwrap();
+            m.remove(m.list()[0].id, false).unwrap();
+            if stays {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                assert!(pack.join("a.bin").exists(), "a seeding torrent lost its files");
+            } else {
+                assert!(gone(&pack.join("a.bin")).await);
+            }
+            assert!(pack.join("keep.txt").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_torrent_leaves_the_list_once_its_sharing_limit_is_met() {
+        for leaves in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut item, pack) = torrent_on_disk(dir.path());
+            let state = item.resume.take().unwrap();
+            item.status = Status::Paused;
+            let m = saved(dir.path(), &item);
+            let mut s = m.settings();
+            s.torrent.seed_enabled = true;
+            s.torrent.max_ratio = 1.0;
+            s.torrent.remove_on_limit = leaves;
+            m.update_settings(s).unwrap();
+            let id = m.list()[0].id;
+            let mut last = Instant::now();
+            m.on_event(id, Event::Placed(state), &mut last);
+            let done = sdm_engine::Completed { path: pack.clone(), file_name: "Pack".into(), size: 10 };
+            m.on_event(id, Event::Completed(done), &mut last);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(m.get(id).is_none(), leaves);
+            assert!(pack.join("a.bin").exists());
+            if !leaves {
+                let kept = m.lock().items[&id].resume.clone().unwrap();
+                assert_eq!(kept.torrent_files.len(), 2, "the file list is what makes a later delete safe");
+            }
+        }
     }
 
     #[tokio::test]

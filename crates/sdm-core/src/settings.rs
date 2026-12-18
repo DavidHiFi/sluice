@@ -96,8 +96,6 @@ pub struct TorrentSettings {
     pub download_limit_kbs: u64,
     /// Seconds to wait for magnet metadata before retrying/failing.
     pub metadata_timeout_secs: u64,
-    /// Download pieces in order by default.
-    pub sequential_default: bool,
     /// Optional Discord webhook URL notified when a torrent is added.
     pub discord_webhook: String,
     /// Poll RSS feeds automatically in the background.
@@ -120,7 +118,6 @@ impl Default for TorrentSettings {
             upload_limit_kbs: 0,
             download_limit_kbs: 0,
             metadata_timeout_secs: 120,
-            sequential_default: false,
             discord_webhook: String::new(),
             rss_enabled: false,
             rss_poll_minutes: 15,
