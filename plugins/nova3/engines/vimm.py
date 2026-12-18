@@ -1,20 +1,20 @@
 # VERSION: 2.0
-# AUTHORS: agent (Warden), for the owner's qBittorrent
+# AUTHORS: agent (Warden), for Seamless Download Manager
 #
 # Vimm's Lair search plugin.
 #
 # Search: the result list comes live from vimm.net. Each game's own page sits
-# behind a Cloudflare check, so a helper (..\..\vimm\session.py, run with the
+# behind a Cloudflare check, so a helper (..\vimm_session.py, run with the
 # user's Python, which has patchright) passes it once in a hidden browser and
 # saves the session. This plugin then reads every result's page with that
 # session to show the real size, upload date and whether it can be downloaded.
 # Page details are cached, so repeat searches are instant.
 #
-# Download: the file comes straight from Vimm's download server into
-# qBittorrent's default save folder, then a matching .torrent is built so
-# qBittorrent adds the game already complete.
+# Download: the file comes straight from Vimm's download server into the
+# download manager's torrent folder, then a matching .torrent is built so the
+# download manager adds the game already complete.
 #
-# Settings: %LOCALAPPDATA%\qBittorrent\vimm\settings.json (every key optional;
+# Settings: %LOCALAPPDATA%\SeamlessDownloadManager\search\vimm\settings.json (every key optional;
 # delete the file to reset). See DEFAULTS below for each key.
 
 import concurrent.futures
@@ -36,13 +36,14 @@ from datetime import datetime, timezone
 from novaprinter import prettyPrinter
 
 BASE = 'https://vimm.net'
-HOME = os.path.join(os.environ.get('LOCALAPPDATA', ''), 'qBittorrent', 'vimm')
+APP_DIR = os.path.join(os.environ.get('LOCALAPPDATA', ''), 'SeamlessDownloadManager')
+HOME = os.path.join(APP_DIR, 'search', 'vimm')
 SETTINGS_FILE = os.path.join(HOME, 'settings.json')
 SESSION_FILE = os.path.join(HOME, 'session.json')
 CACHE_FILE = os.path.join(HOME, 'cache.json')
 LOG_FILE = os.path.join(HOME, 'plugin.log')
-TORRENT_DIR = os.path.join(os.environ.get('LOCALAPPDATA', ''), 'qBittorrent', 'vimm-torrents')
-QB_INI = os.path.join(os.environ.get('APPDATA', ''), 'qBittorrent', 'qBittorrent.ini')
+TORRENT_DIR = os.path.join(APP_DIR, 'search', 'vimm-torrents')
+APP_SETTINGS = os.path.join(APP_DIR, 'settings.json')
 
 DEFAULTS = {
     'look_up_details': True,          # read each result's page for size, date and availability
@@ -52,7 +53,7 @@ DEFAULTS = {
     'seeds_when_available': 1,        # what the seeds column shows for a game you can download
     'cache_days': 30,                 # how long page details are kept
     'max_results': 300,
-    'save_folder': '',                # empty = qBittorrent's default save folder
+    'save_folder': '',                # empty = the download manager's torrent folder
     'download_timeout_seconds': 300,
     'queue_wait_minutes': 120,        # how long a download waits for the one before it
     'notify': True,                   # Windows notice when a Vimm download starts, ends or fails  # gap with no data before a download is given up
@@ -106,6 +107,7 @@ class _Session:
         self.s = s
         self.lock = threading.Lock()
         self.refreshed_at = 0.0
+        self.blocked = False  # the check could not be passed: stop reading game pages
         self.data = self._load()
 
     def _load(self):
@@ -125,19 +127,30 @@ class _Session:
             h['Referer'] = referer
         return h
 
-    def refresh(self, seen_at):
+    def refresh(self, seen_at, url=None):
         """Pass the check again. Threads that hit the check together share one refresh."""
         with self.lock:
             if self.refreshed_at > seen_at:
                 return bool(self.data.get('cookie'))
+            failed_mark = os.path.join(HOME, 'check-failed')
+            try:  # a failed pass is not retried for 30 minutes, so one search never waits on it twice
+                if time.time() - os.path.getmtime(failed_mark) < 1800:
+                    self.refreshed_at = time.time()
+                    return False
+            except OSError:
+                pass
             helper = os.path.join(HOME, 'session.py')
+            if not os.path.isfile(helper):  # a fresh install: the helper ships beside the plugins
+                bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'vimm_session.py')
+                if os.path.isfile(bundled):
+                    helper = bundled
             py = self.s['helper_python']
             if not (os.path.isfile(helper) and os.path.isfile(py)):
                 _log(f'cannot refresh session: missing {helper if not os.path.isfile(helper) else py}')
                 self.refreshed_at = time.time()
                 return False
             try:
-                rc = subprocess.run([py, helper], timeout=90, creationflags=0x08000000,
+                rc = subprocess.run([py, helper, HOME] + ([url] if url else []), timeout=120, creationflags=0x08000000,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL).returncode
             except (OSError, subprocess.TimeoutExpired) as e:
@@ -147,6 +160,17 @@ class _Session:
             self.refreshed_at = time.time()
             if rc != 0:
                 _log(f'session helper exit {rc}')
+                try:
+                    os.makedirs(HOME, exist_ok=True)
+                    with open(failed_mark, 'w', encoding='utf-8') as f:
+                        f.write(str(rc))
+                except OSError:
+                    pass
+            else:
+                try:
+                    os.remove(failed_mark)
+                except OSError:
+                    pass
             return rc == 0
 
     def page(self, url, referer=None, timeout=30):
@@ -157,8 +181,9 @@ class _Session:
             if text is None or text == self.SLOW_DOWN:
                 return text
             if 'cf-turnstile' in text and 'name="mediaId"' not in text:
-                if attempt == 1 and self.refresh(asked):
+                if attempt == 1 and self.refresh(asked, url):
                     continue
+                self.blocked = True
                 return None
             return text
         return None
@@ -257,7 +282,7 @@ def _notify(title, body, enabled=True):
 
 
 def _parent_alive():
-    """False once the program that started this download (qBittorrent) has closed."""
+    """False once the program that started this download has closed."""
     import ctypes
     ppid = os.getppid()
     k32 = ctypes.windll.kernel32
@@ -414,7 +439,7 @@ class vimm(object):
         def one(r):
             gid = r['gid']
             info = None
-            while time.time() < deadline:
+            while time.time() < deadline and not session.blocked:
                 wait = pause['until'] - time.time()
                 if wait > 0:
                     time.sleep(min(wait, max(0.0, deadline - time.time())))
@@ -496,7 +521,7 @@ class vimm(object):
 
     def _download_queued(self, session, gid, page_url, url):
         # Vimm serves one download at a time per visitor: every Vimm download waits its turn
-        # here, for a limited time, and gives up if qBittorrent closes meanwhile.
+        # here, for a limited time, and gives up if the download manager closes meanwhile.
         try:
             queue = _FileLock(os.path.join(HOME, 'download.lock'),
                               wait=60 * float(self.s['queue_wait_minutes'])).__enter__()
@@ -538,7 +563,7 @@ class vimm(object):
         self._fail('could not open the game page right now; try again in a minute')
 
     def _download(self, session, info, page_url):
-        save_dir = self.s['save_folder'] or self._qb_save_dir()
+        save_dir = self.s['save_folder'] or self._app_save_dir()
         os.makedirs(save_dir, exist_ok=True)
         action = info.get('action') or '//dl3.vimm.net/'
         if action.startswith('//'):
@@ -572,7 +597,7 @@ class vimm(object):
                         time.sleep(65)
                         continue
                     break
-                except Exception as e:  # noqa: BLE001 - must not crash qBittorrent's runner
+                except Exception as e:  # noqa: BLE001 - must not crash the plugin runner
                     last = str(e)
                     if attempt == 1:
                         continue
@@ -590,15 +615,16 @@ class vimm(object):
         return name[:150] or f'vimm-{media_id}.bin'
 
     @staticmethod
-    def _qb_save_dir():
+    def _app_save_dir():
+        """The download manager's torrent folder, else its download folder."""
         try:
-            with open(QB_INI, encoding='utf-8', errors='replace') as f:
-                m = re.search(r'(?m)^Session\\DefaultSavePath=(.*)$', f.read())
-            if m:
-                path = m.group(1).strip().replace('\\\\', '\\')
-                if os.path.isdir(path):
+            with open(APP_SETTINGS, encoding='utf-8') as f:
+                app = json.load(f)
+            for path in ((app.get('torrent') or {}).get('default_save_path'),
+                         app.get('default_download_folder')):
+                if path and os.path.isdir(path):
                     return path
-        except OSError:
+        except (OSError, ValueError):
             pass
         return os.path.join(os.path.expanduser('~'), 'Downloads')
 
