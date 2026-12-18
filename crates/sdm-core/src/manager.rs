@@ -94,6 +94,15 @@ pub struct DownloadView {
     pub connections: u32,
     /// This download's own limit in bytes per second, 0 when it has none.
     pub speed_limit: u64,
+    /// Torrents only: connected seeds and other peers, upload speed and total sent.
+    pub seeds: u32,
+    pub peers: u32,
+    pub upload_speed: u64,
+    pub uploaded: u64,
+    /// Torrents only: true while it is sharing after finishing.
+    pub seeding: bool,
+    /// True for a magnet link or a .torrent file.
+    pub torrent: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -255,6 +264,7 @@ fn recycle(path: &Path) -> bool {
 }
 
 enum RunCmd {
+    SetFiles(Vec<usize>),
     Pause,
     SetSpeedLimit(u64),
     RefreshLink(String),
@@ -264,6 +274,7 @@ struct Running {
     cmd: mpsc::UnboundedSender<RunCmd>,
     speed: u64,
     connections: u32,
+    torrent: Option<Box<sdm_engine::TorrentDetail>>,
     join: Option<JoinHandle<Option<ResumeState>>>,
 }
 
@@ -608,6 +619,7 @@ impl Manager {
 
     fn view(st: &State, item: &DownloadItem) -> DownloadView {
         let run = st.running.get(&item.id);
+        let torrent = run.and_then(|r| r.torrent.as_deref());
         let speed = run.map(|r| r.speed).unwrap_or(0);
         let eta_secs = match (item.size, speed) {
             (Some(size), s) if s > 0 && item.status.is_running() => Some(size.saturating_sub(item.downloaded) / s),
@@ -630,6 +642,12 @@ impl Manager {
             category_id: item.category_id,
             connections: run.map(|r| r.connections).unwrap_or(0),
             speed_limit: item.speed_limit,
+            seeds: torrent.map(|t| t.seeds).unwrap_or(0),
+            peers: torrent.map(|t| t.peers).unwrap_or(0),
+            upload_speed: torrent.map(|t| t.upload_speed).unwrap_or(0),
+            uploaded: torrent.map(|t| t.uploaded).unwrap_or(0),
+            seeding: torrent.is_some_and(|t| t.seeding),
+            torrent: item.kind == SourceKind::Torrent,
         }
     }
 
@@ -1168,7 +1186,7 @@ impl Manager {
         let handle = engine.start(spec, item.resume.clone());
         let (cmd, cmd_rx) = mpsc::unbounded_channel();
         let join = self.rt.spawn(run_job(self.clone(), id, handle, cmd_rx));
-        st.running.insert(id, Running { cmd, speed: 0, connections: 0, join: Some(join) });
+        st.running.insert(id, Running { cmd, speed: 0, connections: 0, torrent: None, join: Some(join) });
         if let Some(item) = st.items.get_mut(&id) {
             item.status = Status::Downloading;
             item.error = None;
@@ -1268,6 +1286,13 @@ impl Manager {
                     self.emit(ManagerEvent::Changed(id));
                 }
                 self.emit(ManagerEvent::Progress { id, downloaded, total: size, speed: p.speed });
+                None
+            }
+            Event::Torrent(detail) => {
+                if let Some(run) = st.running.get_mut(&id) {
+                    run.torrent = Some(detail);
+                }
+                self.emit(ManagerEvent::Changed(id));
                 None
             }
             Event::Retrying { error, .. } => {
@@ -1412,6 +1437,17 @@ impl Manager {
         let _ = st.settings.save(&self.data_dir.join("settings.json"));
     }
 
+    pub fn save_details(&self, open: bool, height: u32) {
+        let height = height.clamp(120, 700);
+        let mut st = self.lock();
+        if st.settings.details_open == open && st.settings.details_height == height {
+            return;
+        }
+        st.settings.details_open = open;
+        st.settings.details_height = height;
+        let _ = st.settings.save(&self.data_dir.join("settings.json"));
+    }
+
     pub fn update_settings(self: &Arc<Self>, new: Settings) -> Result<()> {
         if new.thread_count == 0 {
             bail!("the number of connections must be at least 1");
@@ -1531,6 +1567,17 @@ impl Manager {
         }
         drop(st);
         self.emit(ManagerEvent::Changed(id));
+    }
+
+    /// A running torrent's seeds, peers, files and trackers, as last reported.
+    pub fn torrent_detail(&self, id: i64) -> Option<sdm_engine::TorrentDetail> {
+        self.lock().running.get(&id).and_then(|r| r.torrent.as_deref().cloned())
+    }
+
+    /// Which of a running torrent's files to download, by file number; remembered for the
+    /// next start. An empty list means every file. False when it is not running.
+    pub fn set_torrent_files(&self, id: i64, wanted: Vec<usize>) -> bool {
+        self.lock().running.get(&id).is_some_and(|run| run.cmd.send(RunCmd::SetFiles(wanted)).is_ok())
     }
 
     /// Moves downloads to the end of a queue. Finished downloads are left alone.
@@ -1691,6 +1738,7 @@ async fn run_job(
             command = commands.recv(), if commands_open => {
                 match command {
                     Some(RunCmd::Pause) => handle.pause(),
+                    Some(RunCmd::SetFiles(files)) => handle.set_files(files),
                     Some(RunCmd::SetSpeedLimit(rate)) => handle.set_speed_limit(rate),
                     Some(RunCmd::RefreshLink(url)) => handle.refresh_link(url),
                     None => commands_open = false,

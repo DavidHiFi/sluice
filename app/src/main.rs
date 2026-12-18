@@ -103,6 +103,9 @@ fn main() -> Result<()> {
         let ui = app.global::<Ui>();
         ui.set_sidebar_open(settings.sidebar_open);
         ui.set_sidebar_width(settings.sidebar_width.clamp(180, 420) as f32);
+        let detail = app.global::<Detail>();
+        detail.set_open(settings.details_open);
+        detail.set_pane_height(settings.details_height.clamp(120, 700) as f32);
     }
 
     // Put the window back where it was, unless that spot's monitor is gone; then it
@@ -423,13 +426,14 @@ fn make_row(d: &DownloadView, selected: bool, categories: &[Category], decimal: 
         Status::Failed => ("Failed".to_string(), 4),
         Status::Added => ("Not started".to_string(), 0),
     };
+    let (status, tone) = if d.torrent { torrent_status(d, pct).unwrap_or((status, tone)) } else { (status, tone) };
     let running = d.status.is_running();
     let finished = d.status == Status::Completed;
-    let icon = d
+    let icon = if d.torrent { 0xf076 } else { d
         .category_id
         .and_then(|cid| categories.iter().find(|c| c.id == cid))
         .map(|c| category_icon(&c.icon))
-        .unwrap_or(0xf016);
+        .unwrap_or(0xf016) };
     let size = match (d.size, finished) {
         (Some(total), _) => fmt::size(total, decimal),
         (None, true) => fmt::size(d.downloaded, decimal),
@@ -452,6 +456,55 @@ fn make_row(d: &DownloadView, selected: bool, categories: &[Category], decimal: 
         running,
         finished,
         error: d.error.clone().unwrap_or_default().into(),
+        torrent: d.torrent,
+        seeds: if d.torrent && running { d.seeds.to_string().into() } else { SharedString::new() },
+        peers: if d.torrent && running { d.peers.to_string().into() } else { SharedString::new() },
+        up: if d.torrent && running && d.upload_speed > 0 { fmt::speed(d.upload_speed, decimal).into() } else { SharedString::new() },
+        ratio: ratio(d).into(),
+    }
+}
+
+/// A torrent's status in the words a torrent client uses; None keeps the plain one.
+fn torrent_status(d: &DownloadView, pct: Option<u64>) -> Option<(String, i32)> {
+    if d.seeding {
+        return Some(("Seeding".into(), 1));
+    }
+    if d.status == Status::Downloading && d.speed == 0 {
+        return Some(if d.seeds + d.peers == 0 {
+            (pct.filter(|p| *p > 0).map(|p| format!("Finding peers {p}%")).unwrap_or_else(|| "Finding peers".into()), 5)
+        } else {
+            (pct.map(|p| format!("Stalled at {p}%")).unwrap_or_else(|| "Stalled".into()), 5)
+        });
+    }
+    None
+}
+
+/// Sent divided by received, as a torrent client shows it; blank until it is known.
+fn ratio(d: &DownloadView) -> String {
+    if !d.torrent || !d.status.is_running() {
+        return String::new();
+    }
+    let got = d.downloaded.max(1);
+    format!("{:.2}", d.uploaded as f64 / got as f64)
+}
+
+/// The torrent side filters, the same set a classic torrent client shows.
+fn torrent_filter(key: &str, d: &DownloadView) -> bool {
+    if !d.torrent {
+        return false;
+    }
+    let running = d.status.is_running();
+    let active = running && (d.speed > 0 || d.upload_speed > 0);
+    match key {
+        "t:downloading" => !d.seeding && (running || d.status == Status::Queued) && d.status != Status::Completed,
+        "t:seeding" => d.seeding,
+        "t:completed" => d.seeding || d.status == Status::Completed,
+        "t:paused" => d.status == Status::Paused || d.status == Status::Added,
+        "t:active" => active,
+        "t:inactive" => !active,
+        "t:stalled" => running && !d.seeding && d.speed == 0,
+        "t:errored" => d.status == Status::Failed,
+        _ => true,
     }
 }
 
@@ -480,6 +533,8 @@ fn refresh(app: &AppWindow, v: &mut View) {
                     d.category_id == Some(id)
                 } else if let Some(id) = f.strip_prefix("queue:").and_then(|n| n.parse::<i64>().ok()) {
                     d.queue_id == Some(id)
+                } else if f.starts_with("t:") {
+                    torrent_filter(f, d)
                 } else {
                     true
                 }
@@ -553,6 +608,22 @@ fn refresh(app: &AppWindow, v: &mut View) {
             .map(|q| nav(&format!("queue:{}", q.id), &q.name, 0xf0ae, q.items.len(), active.contains(&q.id)))
             .collect::<Vec<_>>(),
     )));
+    let torrents: Vec<&DownloadView> = all.iter().filter(|d| d.torrent).collect();
+    let tcount = |key: &str| torrents.iter().filter(|d| torrent_filter(key, d)).count();
+    let any_active = tcount("t:active") > 0;
+    ui.set_torrent_nav(ModelRc::new(VecModel::from(vec![
+        nav("t:all", "All torrents", 0xf076, torrents.len(), false),
+        nav("t:downloading", "Downloading", 0xf019, tcount("t:downloading"), any_active),
+        nav("t:seeding", "Seeding", 0xf093, tcount("t:seeding"), false),
+        nav("t:completed", "Completed", 0xf058, tcount("t:completed"), false),
+        nav("t:paused", "Paused", 0xf04c, tcount("t:paused"), false),
+        nav("t:active", "Active", 0xf0e7, tcount("t:active"), false),
+        nav("t:inactive", "Inactive", 0xf186, tcount("t:inactive"), false),
+        nav("t:stalled", "Stalled", 0xf28b, tcount("t:stalled"), false),
+        nav("t:errored", "Errored", 0xf06a, tcount("t:errored"), false),
+    ])));
+    let torrent_mode = filter.starts_with("t:");
+    ui.set_torrent_mode(torrent_mode);
     let filter_queue = filter.strip_prefix("queue:").and_then(|n| n.parse::<i64>().ok());
     ui.set_filter_is_queue(filter_queue.is_some());
     ui.set_filter_queue_running(filter_queue.is_some_and(|q| active.contains(&q)));
@@ -570,7 +641,11 @@ fn refresh(app: &AppWindow, v: &mut View) {
     );
     ui.set_tint(settings.window_tint.clamp(0.2, 0.9));
 
-    let (title, hint) = if all.is_empty() {
+    let (title, hint) = if torrent_mode && torrents.is_empty() {
+        ("No torrents yet", "Click Add magnet, or open a .torrent file with Add torrent file. Magnet links from your browser land here too.")
+    } else if torrent_mode && search.is_empty() {
+        ("No torrents in this view", "Torrents show up here when they fit this filter.")
+    } else if all.is_empty() {
         ("No downloads yet", "Copy a link and press Ctrl+V, or click Add link. Downloads from your browser land here too.")
     } else if !search.is_empty() {
         ("Nothing matches that search", "Try fewer words, or clear the search box.")
@@ -583,6 +658,153 @@ fn refresh(app: &AppWindow, v: &mut View) {
     let names: Vec<SharedString> = queues.iter().map(|q| SharedString::from(q.name.as_str())).collect();
     v.queue_ids = queues.iter().map(|q| q.id).collect();
     ui.set_queue_names(ModelRc::new(VecModel::from(names)));
+    refresh_detail(app, v, decimal, &now);
+}
+
+/// Fills the details pane from the one selected torrent: live figures while it runs,
+/// what the list knows when it does not.
+fn refresh_detail(app: &AppWindow, v: &View, decimal: bool, now: &chrono::DateTime<chrono::Local>) {
+    let d = app.global::<Detail>();
+    let one = if app.global::<Ui>().get_torrent_mode() {
+        let sel: Vec<&DownloadView> = v.shown.iter().filter(|d| v.selected.contains(&d.id)).collect();
+        match sel.as_slice() {
+            [one] if one.torrent => Some((**one).clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let Some(item) = one else {
+        if d.get_has() {
+            d.set_has(false);
+        }
+        return;
+    };
+    let live = v.manager.torrent_detail(item.id);
+    let text = |s: String| SharedString::from(s);
+    let size = |n: u64| text(fmt::size(n, decimal));
+    let total = live.as_ref().map(|t| t.total).filter(|t| *t > 0).or(item.size).unwrap_or(0);
+    let done = live.as_ref().map(|t| t.downloaded).unwrap_or(item.downloaded);
+    d.set_has(true);
+    d.set_live(live.is_some());
+    d.set_name(item.name.as_str().into());
+    d.set_status(make_row(&item, false, &[], decimal, now).status);
+    d.set_total(if total > 0 { size(total) } else { SharedString::new() });
+    d.set_done(if total > 0 { text(format!("{} of {} ({}%)", fmt::size(done, decimal), fmt::size(total, decimal), done.min(total) * 100 / total)) } else { size(done) });
+    d.set_added(fmt::when_at(item.date_added, now).into());
+    d.set_finished(item.date_finished.map(|t| fmt::when_at(t, now)).unwrap_or_default().into());
+    let save = live.as_ref().map(|t| t.save_path.display().to_string()).unwrap_or_else(|| item.folder.clone());
+    d.set_save_path(save.into());
+    match &live {
+        Some(t) => {
+            d.set_hash(t.info_hash.as_str().into());
+            d.set_uploaded(size(t.uploaded));
+            d.set_ratio(text(format!("{:.2}", t.uploaded as f64 / t.downloaded.max(1) as f64)));
+            d.set_pieces(if t.pieces > 0 { text(format!("{} x {}", t.pieces, fmt::size(t.piece_size as u64, decimal))) } else { SharedString::new() });
+            d.set_comment(t.comment.as_str().into());
+            d.set_created_by(t.created_by.as_str().into());
+            d.set_created_on(t.created_on.map(|s| fmt::when_at(s * 1000, now)).unwrap_or_default().into());
+            d.set_seeding_time(if t.seeding { fmt::eta(t.seeding_secs).into() } else { SharedString::new() });
+            d.set_down_speed(if t.download_speed > 0 { size_speed(t.download_speed, decimal) } else { "0 B/s".into() });
+            d.set_up_speed(if t.upload_speed > 0 { size_speed(t.upload_speed, decimal) } else { "0 B/s".into() });
+            d.set_seeds(text(format!("{} connected", t.seeds)));
+            d.set_peers(text(format!("{} connected ({} seen)", t.peers, t.seen)));
+            set_strings(&d.get_trackers(), &t.trackers, |m| d.set_trackers(m));
+            set_strings(&d.get_web_seeds(), &t.web_seeds, |m| d.set_web_seeds(m));
+            let peers: Vec<TPeer> = t
+                .peer_list
+                .iter()
+                .map(|p| TPeer {
+                    address: p.address.as_str().into(),
+                    client: if p.client.is_empty() { "Unknown".into() } else { p.client.as_str().into() },
+                    kind: p.connection.to_uppercase().into(),
+                    down: size(p.downloaded),
+                    up: size(p.uploaded),
+                })
+                .collect();
+            d.set_peer_list(ModelRc::new(VecModel::from(peers)));
+            let files: Vec<TFile> = t
+                .files
+                .iter()
+                .map(|f| {
+                    let p = if f.size > 0 { (f.done as f64 / f.size as f64).clamp(0.0, 1.0) } else { 1.0 };
+                    TFile {
+                        index: f.index as i32,
+                        path: f.path.as_str().into(),
+                        size: size(f.size),
+                        progress: p as f32,
+                        pct: text(format!("{:.0}%", (p * 100.0).floor())),
+                        wanted: f.wanted,
+                    }
+                })
+                .collect();
+            d.set_wanted_count(files.iter().filter(|f| f.wanted).count() as i32);
+            let same = d.get_files().row_count() == files.len() && d.get_files().iter().zip(&files).all(|(a, b)| a == *b);
+            if !same {
+                d.set_files(ModelRc::new(VecModel::from(files)));
+            }
+        }
+        None => {
+            let hash = item.url.strip_prefix("magnet:?").and_then(|q| {
+                q.split('&').find_map(|kv| kv.strip_prefix("xt=urn:btih:")).map(|h| h.to_ascii_lowercase())
+            });
+            d.set_hash(hash.unwrap_or_default().into());
+            let blank = SharedString::new;
+            d.set_uploaded(blank());
+            d.set_ratio(blank());
+            d.set_pieces(blank());
+            d.set_comment(blank());
+            d.set_created_by(blank());
+            d.set_created_on(blank());
+            d.set_seeding_time(blank());
+            d.set_down_speed(blank());
+            d.set_up_speed(blank());
+            d.set_seeds(blank());
+            d.set_peers(blank());
+            d.set_trackers(ModelRc::default());
+            d.set_web_seeds(ModelRc::default());
+            d.set_peer_list(ModelRc::default());
+            d.set_files(ModelRc::default());
+            d.set_wanted_count(0);
+        }
+    }
+}
+
+/// Sends the new file choice for the one selected running torrent. At least one file
+/// must stay picked: a torrent with none would finish having fetched nothing.
+fn set_wanted_files(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>, pick: impl FnOnce(&[sdm_engine::TorrentFile]) -> Vec<usize>) {
+    let (manager, ids) = {
+        let v = view.borrow();
+        (v.manager.clone(), selected_ids(&v))
+    };
+    let [id] = ids.as_slice() else { return };
+    let Some(detail) = manager.torrent_detail(*id) else {
+        toast(app, view, "Start the torrent first, then pick its files", 3);
+        return;
+    };
+    let wanted = pick(&detail.files);
+    if wanted.is_empty() {
+        toast(app, view, "Keep at least one file picked, or pause the torrent instead", 3);
+        return;
+    }
+    // Every file picked is sent as an empty list, which means "all".
+    let wanted = if wanted.len() == detail.files.len() { Vec::new() } else { wanted };
+    if !manager.set_torrent_files(*id, wanted) {
+        toast(app, view, "That torrent stopped before the change reached it", 4);
+    }
+    shared.dirty.fetch_or(LIST_DIRTY, Ordering::SeqCst);
+}
+
+fn size_speed(n: u64, decimal: bool) -> SharedString {
+    fmt::speed(n, decimal).into()
+}
+
+/// Replaces a list of strings only when it changed, so its scroll place is kept.
+fn set_strings(old: &ModelRc<SharedString>, new: &[String], set: impl FnOnce(ModelRc<SharedString>)) {
+    if old.row_count() == new.len() && old.iter().zip(new).all(|(a, b)| a.as_str() == b.as_str()) {
+        return;
+    }
+    set(ModelRc::new(VecModel::from(new.iter().map(|s| SharedString::from(s.as_str())).collect::<Vec<_>>())));
 }
 
 fn refresh_queues(app: &AppWindow, v: &mut View) {
@@ -797,6 +1019,32 @@ fn wire_list(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>) {
         });
     }
     {
+        let detail = app.global::<Detail>();
+        let view2 = view.clone();
+        detail.on_layout_changed(move |open, height| {
+            view2.borrow().manager.save_details(open, height.round() as u32);
+        });
+        let (weak2, view2) = (weak.clone(), view.clone());
+        detail.on_copy(move |text| {
+            let Some(app) = weak2.upgrade() else { return };
+            if set_clipboard(&text) {
+                toast(&app, &view2, "Copied", 1);
+            }
+        });
+        let (weak2, view2, shared2) = (weak.clone(), view.clone(), shared.clone());
+        detail.on_file_toggled(move |index, want| {
+            let Some(app) = weak2.upgrade() else { return };
+            set_wanted_files(&app, &view2, &shared2, |files| {
+                files.iter().filter(|f| if f.index == index as usize { want } else { f.wanted }).map(|f| f.index).collect()
+            });
+        });
+        let (weak2, view2, shared2) = (weak.clone(), view.clone(), shared.clone());
+        detail.on_all_files(move |want| {
+            let Some(app) = weak2.upgrade() else { return };
+            set_wanted_files(&app, &view2, &shared2, |files| if want { files.iter().map(|f| f.index).collect() } else { Vec::new() });
+        });
+    }
+    {
         let (weak, view) = (weak.clone(), view.clone());
         ui.on_row_menu(move |index| {
             let Some(app) = weak.upgrade() else { return };
@@ -886,6 +1134,32 @@ fn run_action(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>, n
         "batch" => {
             show_window(app, view);
             extras::open_batch(app);
+        }
+        "add-torrent-file" => {
+            show_window(app, view);
+            let picked = rfd::FileDialog::new().set_title("Open a torrent file").add_filter("Torrent file", &["torrent"]).pick_file();
+            if let Some(path) = picked {
+                let req = AddRequest { url: path.display().to_string(), kind: SourceKind::Torrent, ..Default::default() };
+                open_add(app, view, shared, Some(req));
+            }
+            return;
+        }
+        "copy-hash" => {
+            let hash = ids.first().and_then(|id| {
+                manager.torrent_detail(*id).map(|t| t.info_hash).or_else(|| {
+                    items.iter().find(|d| d.id == *id).and_then(|d| {
+                        d.url.strip_prefix("magnet:?").and_then(|q| {
+                            q.split('&').find_map(|kv| kv.strip_prefix("xt=urn:btih:").map(|h| h.to_ascii_lowercase()))
+                        })
+                    })
+                })
+            });
+            if let Some(hash) = hash.filter(|h| !h.is_empty())
+                && set_clipboard(&hash)
+            {
+                toast(app, view, "Info hash copied", 1);
+            }
+            return;
         }
         "check-file" => {
             if let [d] = items.as_slice()
@@ -1080,6 +1354,34 @@ fn looks_like_video(text: &str) -> bool {
     HOSTS.iter().any(|h| t.contains(h))
 }
 
+fn wire_live_search(
+    app: &AppWindow,
+    raw_hits: Arc<Mutex<Vec<sdm_core::search_plugins::SearchHit>>>,
+    search_gen: Arc<AtomicU64>,
+) {
+    let weak = app.as_weak();
+    let box_ = app.global::<TorrentBox>();
+    box_.on_query_edited(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let t = app.global::<TorrentBox>();
+        t.invoke_stop();
+        raw_hits.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        t.set_status_summary(SharedString::new());
+        t.set_note(SharedString::new());
+        t.invoke_filter_changed();
+        let generation = search_gen.load(Ordering::SeqCst);
+        let (weak, search_gen) = (weak.clone(), search_gen.clone());
+        slint::Timer::single_shot(Duration::from_millis(550), move || {
+            if search_gen.load(Ordering::SeqCst) != generation { return; }
+            let Some(app) = weak.upgrade() else { return };
+            let t = app.global::<TorrentBox>();
+            if app.global::<Ui>().get_page() == "torrents" && !t.get_query().trim().is_empty() {
+                t.invoke_search();
+            }
+        });
+    });
+}
+
 fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>) {
     let box_ = app.global::<TorrentBox>();
     let pbox = app.global::<PluginBox>();
@@ -1123,6 +1425,10 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
                 .collect();
 
             match sort_col {
+                5 => list.sort_by_cached_key(|h| {
+                    let date = fmt::date_key(&h.pub_date);
+                    (date.is_none(), date.map(|v| if sort_asc { v } else { -v }))
+                }),
                 1 if sort_asc => list.sort_by_cached_key(|h| h.name.to_ascii_lowercase()),
                 1 => list.sort_by_cached_key(|h| std::cmp::Reverse(h.name.to_ascii_lowercase())),
                 4 if sort_asc => list.sort_by_cached_key(|h| h.engine.to_ascii_lowercase()),
@@ -1141,10 +1447,6 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
                             (false, true) => std::cmp::Ordering::Less,
                             _ => directed(a.leechers, b.leechers),
                         },
-                        5 => {
-                            let o = a.pub_date.cmp(&b.pub_date);
-                            if sort_asc { o } else { o.reverse() }
-                        }
                         _ => match (a.seeders < 0, b.seeders < 0) {
                             (true, false) => std::cmp::Ordering::Greater,
                             (false, true) => std::cmp::Ordering::Less,
@@ -1205,7 +1507,9 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
                     }
                 }
             }
-            t.set_result_count(if total == 0 {
+            t.set_result_count(if t.get_busy() {
+                format!("{shown} results so far").into()
+            } else if total == 0 {
                 SharedString::new()
             } else if shown == total {
                 format!("{shown} results").into()
@@ -1215,7 +1519,10 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
         })
     };
 
+    let running = Rc::new(RefCell::new(None::<tokio::task::JoinHandle<()>>));
+    wire_live_search(app, raw_hits.clone(), search_gen.clone());
     {
+        let running = running.clone();
         let (weak, raw_hits, view, search_gen, apply_view) = (
             weak.clone(),
             raw_hits.clone(),
@@ -1257,7 +1564,7 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
             apply_view(&app);
 
             let (weak, raw_hits, search_gen) = (weak.clone(), raw_hits.clone(), search_gen.clone());
-            tokio::spawn(async move {
+            let handle = tokio::spawn(async move {
                 // Reads every plugin file, so it stays off the window's thread.
                 let scope = match scope_idx {
                     0 => "enabled".to_string(),
@@ -1270,7 +1577,28 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
                             .unwrap_or_else(|| "enabled".into())
                     }
                 };
-                let res = sdm_core::search_plugins::search(&data_dir, &search_settings, &query, &cat, &scope).await;
+                // Hits land in the list as each backend finishes, not only at the very end.
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let mut job = Box::pin(sdm_core::search_plugins::search_with(
+                    &data_dir, &search_settings, &query, &cat, &scope, Some(tx),
+                ));
+                let mut listening = true;
+                let res = loop {
+                    tokio::select! {
+                        chunk = rx.recv(), if listening => {
+                            let Some((hits, statuses)) = chunk else { listening = false; continue };
+                            let (generation, rows) = (search_gen.clone(), raw_hits.clone());
+                            let _ = weak.upgrade_in_event_loop(move |app| {
+                                if generation.load(Ordering::SeqCst) != gen_id { return; }
+                                *rows.lock().unwrap_or_else(|e| e.into_inner()) = hits;
+                                let t = app.global::<TorrentBox>();
+                                t.set_status_summary(format!("{} sites checked", statuses.len()).into());
+                                t.invoke_filter_changed();
+                            });
+                        }
+                        answer = &mut job => break answer,
+                    }
+                };
                 let _ = weak.upgrade_in_event_loop(move |app| {
                     if search_gen.load(Ordering::SeqCst) != gen_id {
                         return;
@@ -1308,16 +1636,19 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
                     }
                 });
             });
+            *running.borrow_mut() = Some(handle);
         });
     }
     {
         let (weak, search_gen) = (weak.clone(), search_gen.clone());
         box_.on_stop(move || {
+            if let Some(handle) = running.borrow_mut().take() { handle.abort(); }
             search_gen.fetch_add(1, Ordering::SeqCst);
             if let Some(app) = weak.upgrade() {
                 let t = app.global::<TorrentBox>();
                 t.set_busy(false);
                 t.set_status_summary("Search stopped.".into());
+                t.invoke_filter_changed();
             }
         });
     }

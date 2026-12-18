@@ -64,6 +64,7 @@ impl Shell {
             Control::Pause => return Some(Stop::Paused),
             Control::SetSpeedLimit(rate) => self.limit.set_rate(rate),
             Control::SetThreads(n) => self.threads = n.max(1).min(crate::MAX_CONNECTIONS),
+            Control::SetFiles(_) => {}
             Control::RefreshLink(url) => {
                 self.spec.url = url;
                 // A fresh link needs fresh validator expectations; the job restarts clean.
@@ -129,6 +130,7 @@ impl Shell {
                     }
                     Some(Control::SetSpeedLimit(rate)) => self.limit.set_rate(rate),
                     Some(Control::SetThreads(n)) => self.threads = n.max(1).min(crate::MAX_CONNECTIONS),
+                    Some(Control::SetFiles(_)) => {}
                 },
             }
         }
@@ -662,6 +664,7 @@ impl Job {
             parts: self.parts(),
             hls_next_segment: None,
             torrent_files: Vec::new(),
+            torrent_skip: Vec::new(),
         }
     }
 
@@ -785,6 +788,7 @@ impl Job {
                         self.sh.spec.url = url;
                         self.sh.spec.mirrors.clear();
                     }
+                    Some(Control::SetFiles(_)) => {}
                 },
                 _ = tick.tick() => {
                     self.speed = meter.sample(self.downloaded());

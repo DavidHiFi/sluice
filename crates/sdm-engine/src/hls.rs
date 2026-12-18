@@ -213,6 +213,7 @@ fn state(file_name: &str, working_path: &std::path::Path, offset: u64, next: u64
         parts: vec![Part { from: 0, to: u64::MAX - 1, current: offset }],
         hls_next_segment: Some(next),
         torrent_files: Vec::new(),
+        torrent_skip: Vec::new(),
     }
 }
 

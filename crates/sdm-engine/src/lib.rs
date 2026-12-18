@@ -213,6 +213,9 @@ pub struct ResumeState {
     /// `working_path` is the file itself.
     #[serde(default)]
     pub torrent_files: Vec<PathBuf>,
+    /// Torrent: file numbers the person chose not to download.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub torrent_skip: Vec<usize>,
 }
 
 impl ResumeState {
@@ -250,6 +253,54 @@ pub struct Completed {
     pub size: u64,
 }
 
+/// One file inside a torrent. `index` is the torrent's own file number, used to pick files.
+#[derive(Clone, Debug, PartialEq, Default, Serialize)]
+pub struct TorrentFile {
+    pub index: usize,
+    pub path: String,
+    pub size: u64,
+    pub done: u64,
+    pub wanted: bool,
+}
+
+/// One connected peer.
+#[derive(Clone, Debug, PartialEq, Default, Serialize)]
+pub struct TorrentPeer {
+    pub address: String,
+    pub client: String,
+    /// tcp, utp or socks.
+    pub connection: String,
+    pub downloaded: u64,
+    pub uploaded: u64,
+}
+
+/// What a running torrent looks like right now, sent about once a second.
+#[derive(Clone, Debug, PartialEq, Default, Serialize)]
+pub struct TorrentDetail {
+    pub info_hash: String,
+    pub save_path: PathBuf,
+    pub total: u64,
+    pub downloaded: u64,
+    pub uploaded: u64,
+    pub download_speed: u64,
+    pub upload_speed: u64,
+    pub seeds: u32,
+    pub peers: u32,
+    /// Peers heard about, connected or not.
+    pub seen: u32,
+    pub pieces: u32,
+    pub piece_size: u32,
+    pub seeding: bool,
+    pub seeding_secs: u64,
+    pub comment: String,
+    pub created_by: String,
+    pub created_on: Option<i64>,
+    pub trackers: Vec<String>,
+    pub web_seeds: Vec<String>,
+    pub files: Vec<TorrentFile>,
+    pub peer_list: Vec<TorrentPeer>,
+}
+
 #[derive(Clone, Debug, thiserror::Error, PartialEq)]
 pub enum EngineError {
     #[error("the server said {status}")]
@@ -277,6 +328,8 @@ pub enum Event {
     /// Retrying after an error; `attempt` starts at 1.
     Retrying { attempt: u32, error: EngineError },
     Completed(Completed),
+    /// Torrent: seeds, peers, files and trackers, about once a second while it runs.
+    Torrent(Box<TorrentDetail>),
     /// The server said the link expired (403 or 410). The job waits `link_wait_secs`
     /// for `JobHandle::refresh_link` with a fresh link for the same file, then fails.
     LinkExpired { state: ResumeState },
@@ -295,9 +348,15 @@ pub(crate) enum Control {
     SetThreads(u32),
     /// Carry on with a fresh link for the same file after it expired.
     RefreshLink(String),
+    /// Torrent: download only these files (by `TorrentFile::index`).
+    SetFiles(Vec<usize>),
 }
 
 impl JobHandle {
+    /// Torrent: download only these files. An empty list keeps every file.
+    pub fn set_files(&self, files: Vec<usize>) {
+        let _ = self.control.send(Control::SetFiles(files));
+    }
     pub fn pause(&self) {
         let _ = self.control.send(Control::Pause);
     }

@@ -38,6 +38,11 @@ async fn open_session(inner: &crate::EngineInner, fallback_dir: &Path, port: u16
             ..ListenerOptions::default()
         });
     }
+    // The DHT shares the torrent port, as it does in a classic client. With an automatic
+    // port (0) it binds a free one, so several engines in one program never collide.
+    if let Some(dht) = opts.dht.as_mut() {
+        dht.port = Some(port);
+    }
     opts.ratelimits = session_limits(inner);
     opts.fastresume = true;
     Session::new_with_opts(fallback_dir.to_path_buf(), opts).await.map_err(|e| format!("{e:#}"))
@@ -349,6 +354,24 @@ pub(crate) async fn run(
     };
     let name = place.own.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let total_bytes: u64 = listing.info.iter_file_lengths().sum();
+    let real_files: Vec<usize> =
+        listing.info.iter_file_details().enumerate().filter(|(_, f)| !f.attrs().padding).map(|(i, _)| i).collect();
+    // Files skipped in an earlier run stay skipped, unless that would leave nothing.
+    // A Mutex, not a RefCell: the future is spawned and must stay Send.
+    let skipped = std::sync::Mutex::new(
+        resume
+            .as_ref()
+            .map(|r| r.torrent_skip.iter().copied().filter(|i| real_files.contains(i)).collect::<Vec<_>>())
+            .filter(|skip| skip.len() < real_files.len())
+            .unwrap_or_default(),
+    );
+    let current_skip = || skipped.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let only_files = if current_skip().is_empty() {
+        listing.only_files.clone()
+    } else {
+        let skip = current_skip();
+        Some(real_files.iter().copied().filter(|i| !skip.contains(i)).collect())
+    };
 
     let state_at = |downloaded: u64| ResumeState {
         file_name: name.clone(),
@@ -362,6 +385,7 @@ pub(crate) async fn run(
             Vec::new()
         },
         torrent_files: place.files.clone(),
+        torrent_skip: current_skip(),
         ..ResumeState::default()
     };
     let fail = |error: EngineError, downloaded: u64| {
@@ -371,7 +395,7 @@ pub(crate) async fn run(
     let opts = AddTorrentOptions {
         output_folder: Some(place.output.to_string_lossy().into_owned()),
         overwrite,
-        only_files: listing.only_files.clone(),
+        only_files,
         initial_peers: Some(listing.seen_peers.clone()),
         // The shared client already holds the overall limits.
         ratelimits: LimitsConfig { upload_bps: None, download_bps: to_nz_u32(spec.speed_limit) },
@@ -423,8 +447,78 @@ pub(crate) async fn run(
         let _ = events.send(Event::Completed(crate::Completed { path, file_name, size }));
     };
 
+    let about = About::read(&listing.torrent_bytes);
+    let lengths = listing.info.lengths();
+    let file_list: Vec<(usize, String, u64)> = listing
+        .info
+        .iter_file_details()
+        .enumerate()
+        .filter(|(_, f)| !f.attrs().padding)
+        .map(|(i, f)| (i, f.filename.to_pathbuf().to_string_lossy().into_owned(), f.len))
+        .collect();
+    let base = crate::TorrentDetail {
+        info_hash: listing.info_hash.as_string(),
+        save_path: spec.dest_dir.clone(),
+        total: total_bytes,
+        pieces: lengths.total_pieces(),
+        piece_size: lengths.default_piece_length(),
+        comment: about.comment,
+        created_by: about.created_by,
+        created_on: about.created_on,
+        web_seeds: about.web_seeds,
+        ..crate::TorrentDetail::default()
+    };
+    let detail = |finished_at: Option<Instant>| {
+        let stats = handle.stats();
+        let mut d = base.clone();
+        d.downloaded = stats.progress_bytes;
+        d.uploaded = stats.uploaded_bytes;
+        d.seeding = finished_at.is_some();
+        d.seeding_secs = finished_at.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+        if let Some(live) = stats.live.as_ref() {
+            let p = &live.snapshot.peer_stats;
+            d.seeds = p.live_seeders;
+            d.peers = p.live.saturating_sub(p.live_seeders);
+            d.seen = p.seen;
+            d.download_speed = (live.download_speed.mbps * 1048576.0) as u64;
+            d.upload_speed = (live.upload_speed.mbps * 1048576.0) as u64;
+        }
+        let wanted = handle.only_files();
+        d.files = file_list
+            .iter()
+            .map(|(i, path, size)| crate::TorrentFile {
+                index: *i,
+                path: path.clone(),
+                size: *size,
+                done: stats.file_progress.get(*i).copied().unwrap_or(0).min(*size),
+                wanted: wanted.as_ref().is_none_or(|w| w.contains(i)),
+            })
+            .collect();
+        let mut trackers: Vec<String> = handle.shared().trackers.iter().map(|u| u.to_string()).collect();
+        trackers.sort();
+        d.trackers = trackers;
+        if let Some(live) = handle.live() {
+            let mut peers: Vec<crate::TorrentPeer> = live
+                .per_peer_stats_snapshot(Default::default())
+                .peers
+                .into_iter()
+                .map(|(address, p)| crate::TorrentPeer {
+                    address,
+                    client: p.client_name.unwrap_or_default(),
+                    connection: p.conn_kind.map(|k| k.to_string()).unwrap_or_default(),
+                    downloaded: p.counters.fetched_bytes,
+                    uploaded: p.counters.uploaded_bytes,
+                })
+                .collect();
+            peers.sort_by(|a, b| b.downloaded.cmp(&a.downloaded).then(a.address.cmp(&b.address)));
+            d.peer_list = peers;
+        }
+        d
+    };
+
     let mut tick = interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut ticks = 0u64;
     let mut last_downloaded = handle.stats().progress_bytes;
     let mut last_speed = 0u64;
     let mut finished_at: Option<Instant> = None;
@@ -448,6 +542,10 @@ pub(crate) async fn run(
                     active_connections: live_peers,
                     parts: state_at(stats.progress_bytes).parts,
                 }));
+                ticks += 1;
+                if ticks % 2 == 1 {
+                    let _ = events.send(Event::Torrent(Box::new(detail(finished_at))));
+                }
 
                 // If seeding is active after completion, check ratio and time limits.
                 if let Some(done_instant) = finished_at {
@@ -468,7 +566,23 @@ pub(crate) async fn run(
                     let _ = events.send(Event::Paused(state_at(downloaded)));
                     return;
                 }
-                Some(Control::SetSpeedLimit(_)) | Some(Control::SetThreads(_)) | Some(Control::RefreshLink(_)) => {}
+                Some(Control::SetFiles(files)) => {
+                    let all: std::collections::HashSet<usize> = file_list.iter().map(|(i, ..)| *i).collect();
+                    let mut pick: std::collections::HashSet<usize> = files.into_iter().filter(|i| all.contains(i)).collect();
+                    if pick.is_empty() {
+                        pick = all;
+                    }
+                    match session.update_only_files(&handle, &pick).await {
+                        Ok(()) => {
+                            *skipped.lock().unwrap_or_else(|e| e.into_inner()) =
+                                file_list.iter().map(|(i, ..)| *i).filter(|i| !pick.contains(i)).collect();
+                            let _ = events.send(Event::Placed(state_at(handle.stats().progress_bytes)));
+                        }
+                        Err(e) => tracing::warn!("could not change which torrent files download: {e:#}"),
+                    }
+                    let _ = events.send(Event::Torrent(Box::new(detail(finished_at))));
+                }
+                Some(Control::SetSpeedLimit(_) | Control::SetThreads(_) | Control::RefreshLink(_)) => {}
             },
             completed = handle.wait_until_completed(), if finished_at.is_none() => {
                 match completed {
@@ -489,6 +603,91 @@ pub(crate) async fn run(
             }
         }
     }
+}
+
+/// The parts of a .torrent file outside its file list: who made it, when, and any web seeds.
+#[derive(Default, Debug, PartialEq)]
+struct About {
+    comment: String,
+    created_by: String,
+    created_on: Option<i64>,
+    web_seeds: Vec<String>,
+}
+
+impl About {
+    fn read(bytes: &[u8]) -> About {
+        let mut about = About::default();
+        let mut pos = 0usize;
+        if bytes.first() != Some(&b'd') {
+            return about;
+        }
+        pos += 1;
+        while pos < bytes.len() && bytes[pos] != b'e' {
+            let Some(key) = ben_str(bytes, &mut pos) else { break };
+            let start = pos;
+            if ben_skip(bytes, &mut pos).is_none() {
+                break;
+            }
+            let value = &bytes[start..pos];
+            let text = |v: &[u8]| {
+                let mut p = 0;
+                ben_str(v, &mut p).map(|s| String::from_utf8_lossy(s).into_owned())
+            };
+            match key {
+                b"comment" => about.comment = text(value).unwrap_or_default(),
+                b"created by" => about.created_by = text(value).unwrap_or_default(),
+                b"creation date" => {
+                    about.created_on = std::str::from_utf8(value)
+                        .ok()
+                        .and_then(|v| v.strip_prefix('i')?.strip_suffix('e')?.parse().ok())
+                }
+                b"url-list" => {
+                    if value.first() == Some(&b'l') {
+                        let mut p = 1;
+                        while p < value.len() && value[p] != b'e' {
+                            match ben_str(value, &mut p) {
+                                Some(s) => about.web_seeds.push(String::from_utf8_lossy(s).into_owned()),
+                                None => break,
+                            }
+                        }
+                    } else if let Some(one) = text(value).filter(|s| !s.is_empty()) {
+                        about.web_seeds.push(one);
+                    }
+                }
+                _ => {}
+            }
+        }
+        about
+    }
+}
+
+fn ben_str<'a>(b: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    let colon = b.get(*pos..)?.iter().position(|&c| c == b':')? + *pos;
+    let len: usize = std::str::from_utf8(&b[*pos..colon]).ok()?.parse().ok()?;
+    let end = colon.checked_add(1)?.checked_add(len)?;
+    let s = b.get(colon + 1..end)?;
+    *pos = end;
+    Some(s)
+}
+
+fn ben_skip(b: &[u8], pos: &mut usize) -> Option<()> {
+    match *b.get(*pos)? {
+        b'i' => {
+            *pos += b.get(*pos..)?.iter().position(|&c| c == b'e')? + 1;
+        }
+        b'l' | b'd' => {
+            *pos += 1;
+            while *b.get(*pos)? != b'e' {
+                ben_skip(b, pos)?;
+            }
+            *pos += 1;
+        }
+        b'0'..=b'9' => {
+            ben_str(b, pos)?;
+        }
+        _ => return None,
+    }
+    Some(())
 }
 
 /// Moves a finished torrent into its download folder and says where it ended up. If the
@@ -584,6 +783,18 @@ mod tests {
         crooked.torrent_files.push("../other.txt".into());
         delete_torrent_files(&crooked);
         assert!(!place.own.exists() && dir.path().join("other.txt").exists());
+    }
+
+    #[test]
+    fn the_about_part_of_a_torrent_file_is_read() {
+        let raw = b"d8:announce3:abc7:comment5:hello10:created by4:sdm113:creation datei1700000000e4:infod4:name1:xe8:url-listl11:http://a/x/11:http://b/y/ee";
+        let about = About::read(raw);
+        assert_eq!(about.comment, "hello");
+        assert_eq!(about.created_by, "sdm1");
+        assert_eq!(about.created_on, Some(1_700_000_000));
+        assert_eq!(about.web_seeds, vec!["http://a/x/".to_string(), "http://b/y/".to_string()]);
+        assert_eq!(About::read(b"not a torrent"), About::default());
+        assert_eq!(About::read(b"d7:comment99:short"), About::default());
     }
 
     #[test]

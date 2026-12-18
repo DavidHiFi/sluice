@@ -86,3 +86,51 @@ fn a_long_downloads_list_only_builds_the_rows_on_screen() {
     mock_elapsed_time(Duration::from_millis(50));
     assert!(rows(&app, "DownloadRow").is_empty());
 }
+
+#[test]
+fn typing_searches_once_and_stop_cancels_pending_input() {
+    use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
+    let app = window("torrents");
+    let t = app.global::<TorrentBox>();
+    let generation = Arc::new(AtomicU64::new(0));
+    crate::wire_live_search(&app, Arc::new(Mutex::new(Vec::new())), generation.clone());
+    t.on_stop(move || { generation.fetch_add(1, Ordering::SeqCst); });
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let count = calls.clone();
+    t.on_search(move || count.set(count.get() + 1));
+    for text in ["lin", "linux"] {
+        t.set_query(text.into());
+        t.invoke_query_edited();
+        mock_elapsed_time(Duration::from_millis(350));
+    }
+    assert_eq!(calls.get(), 0);
+    mock_elapsed_time(Duration::from_millis(300));
+    assert_eq!(calls.get(), 1);
+    t.invoke_query_edited();
+    t.invoke_stop();
+    mock_elapsed_time(Duration::from_secs(1));
+    t.set_query("  ".into());
+    t.invoke_query_edited();
+    mock_elapsed_time(Duration::from_secs(1));
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn dragging_a_search_divider_left_expands_the_column_on_its_right() {
+    use slint::platform::PointerEventButton;
+    let app = window("torrents");
+    let grip = || ElementHandle::find_by_element_type_name(&app, "ColGrip")
+        .map(|item| item.absolute_position())
+        .min_by(|a, b| a.x.total_cmp(&b.x)).expect("size divider");
+    let start = grip();
+    let position = LogicalPosition::new(start.x + 0.5, start.y + 12.0);
+    let button = PointerEventButton::Left;
+    app.window().dispatch_event(WindowEvent::PointerMoved { position });
+    app.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+    let position = LogicalPosition::new(position.x - 24.0, position.y);
+    app.window().dispatch_event(WindowEvent::PointerMoved { position });
+    app.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+    mock_elapsed_time(Duration::from_millis(50));
+    let shift = start.x - grip().x;
+    assert!((shift - 24.0).abs() < 1.5, "divider moved left by {shift}");
+}

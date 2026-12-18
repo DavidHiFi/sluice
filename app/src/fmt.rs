@@ -59,8 +59,20 @@ pub fn search_date(raw: &str) -> String {
     search_date_at(text, &Local::now())
 }
 
+pub fn date_key(raw: &str) -> Option<i64> {
+    let text = raw.trim();
+    if let Ok(n) = text.parse::<i64>() {
+        return (n > 0).then(|| if n >= 100_000_000_000 { n / 1000 } else { n });
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(text) {
+        return Some(dt.timestamp());
+    }
+    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0).map(|d| d.and_utc().timestamp())
+}
+
 pub fn search_date_at(raw: &str, now: &DateTime<Local>) -> String {
     let text = raw.trim();
+    if matches!(text, "-1" | "0") { return String::new(); }
     if let Ok(n) = text.parse::<i64>() {
         // 2001 onwards in seconds, or any millisecond stamp.
         if n >= 1_000_000_000 {
@@ -99,6 +111,10 @@ mod tests {
         // A ready string, an empty value and a zero stay as they are.
         assert_eq!(search_date("2020-04-07"), "2020-04-07");
         assert_eq!(search_date(""), "");
-        assert_eq!(search_date("0"), "0");
+        assert_eq!(date_key("-1"), None);
+        assert_eq!(date_key("1586264520000"), date_key("1586264520"));
+        assert_eq!(date_key("2020-04-07"), date_key("2020-04-07T00:00:00Z"));
+        assert_eq!(search_date("0"), "");
+        assert_eq!(search_date(" -1 "), "");
     }
 }

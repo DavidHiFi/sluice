@@ -205,7 +205,7 @@ pub(crate) async fn run(
                     return;
                 }
                 // yt-dlp cannot change its rate mid-run; the next start picks it up.
-                Some(Control::SetSpeedLimit(_)) | Some(Control::SetThreads(_)) | Some(Control::RefreshLink(_)) => {}
+                Some(Control::SetSpeedLimit(_) | Control::SetThreads(_) | Control::RefreshLink(_) | Control::SetFiles(_)) => {}
             },
             _ = tick.tick() => {
                 // A heartbeat only; progress arrives on its own lines.

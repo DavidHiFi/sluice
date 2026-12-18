@@ -545,6 +545,21 @@ pub async fn search(
     category: &str,
     plugin_scope: &str, // "enabled" | "all" | comma-separated plugin ids
 ) -> Result<SearchResponse> {
+    search_with(data_dir, settings, query, category, plugin_scope, None).await
+}
+
+/// How far a running search has got: a filtered snapshot after each backend finishes, so a window can show them before the whole search ends.
+pub type SearchProgress = tokio::sync::mpsc::UnboundedSender<(Vec<SearchHit>, Vec<SiteStatus>)>;
+
+/// Same as [`search`], reporting each finished backend through `progress` as it goes.
+pub async fn search_with(
+    data_dir: &Path,
+    settings: &SearchSettings,
+    query: &str,
+    category: &str,
+    plugin_scope: &str, // "enabled" | "all" | comma-separated plugin ids
+    progress: Option<SearchProgress>,
+) -> Result<SearchResponse> {
     let query = query.trim();
     anyhow::ensure!(!query.is_empty(), "Type what you want to search for first.");
     ensure_imported(data_dir);
@@ -570,7 +585,7 @@ pub async fn search(
     let mut all_hits: Vec<SearchHit> = Vec::new();
     let mut statuses: Vec<SiteStatus> = Vec::new();
 
-    let mut tasks = Vec::new();
+    let mut tasks = tokio::task::JoinSet::new();
 
     if !nova_plugins.is_empty() {
         let data_dir_c = data_dir.to_path_buf();
@@ -584,9 +599,9 @@ pub async fn search(
             .map(|p| (p.url.trim_end_matches('/').to_ascii_lowercase(), (p.id.clone(), p.name.clone())))
             .collect();
         let flare_url = settings.flaresolverr_url.clone();
-        tasks.push(tokio::spawn(async move {
+        tasks.spawn(async move {
             run_nova3(&data_dir_c, &py_cfg, &nova_plugins, &cat, &q, timeout_secs, &plugin_map, &flare_url).await
-        }));
+        });
     }
 
     // What to ask each server for: the global cap (0 = no cap, so ask big), floored so a
@@ -597,9 +612,9 @@ pub async fn search(
         let key = settings.prowlarr_api_key.clone();
         let q = query.to_string();
         let timeout_secs = settings.site_timeout_secs.max(10);
-        tasks.push(tokio::spawn(async move {
+        tasks.spawn(async move {
             search_prowlarr_native(&url, &key, &q, timeout_secs, server_limit).await
-        }));
+        });
     }
 
     if use_native_jackett {
@@ -607,16 +622,16 @@ pub async fn search(
         let key = settings.jackett_api_key.clone();
         let q = query.to_string();
         let timeout_secs = settings.site_timeout_secs.max(10);
-        tasks.push(tokio::spawn(async move {
+        tasks.spawn(async move {
             search_jackett_native(&url, &key, &q, timeout_secs, server_limit).await
-        }));
+        });
     }
 
     // Fall back to built-in trackers when nothing else ran.
     if tasks.is_empty() {
         let q = query.to_string();
         let limit = settings.results_limit.max(40);
-        tasks.push(tokio::spawn(async move {
+        tasks.spawn(async move {
             match crate::torrent::search(&q, None, limit).await {
                 Ok(list) => {
                     let hits: Vec<SearchHit> = list
@@ -660,39 +675,40 @@ pub async fn search(
                     }],
                 ),
             }
-        }));
-    }
-
-    for t in tasks {
-        if let Ok((mut hits, mut st)) = t.await {
-            all_hits.append(&mut hits);
-            statuses.append(&mut st);
-        }
+        });
     }
 
     let mut seen = HashSet::new();
     let hide_adult = settings.hide_adult;
     let min_seeds = settings.min_seeds as i64;
-    all_hits.retain(|h| {
-        if hide_adult && is_nsfw(&h.name) {
-            return false;
-        }
-        if min_seeds > 0 && h.seeders >= 0 && h.seeders < min_seeds {
-            return false;
-        }
-        let key = if !h.info_hash.is_empty() {
-            h.info_hash.clone()
-        } else {
-            h.link.clone()
-        };
-        seen.insert(key)
-    });
+    while let Some(result) = tasks.join_next().await {
+        let Ok((mut hits, mut st)) = result else { continue };
+        hits.retain(|h| {
+            if hide_adult && is_nsfw(&h.name) {
+                return false;
+            }
+            if min_seeds > 0 && h.seeders >= 0 && h.seeders < min_seeds {
+                return false;
+            }
+            let key = if !h.info_hash.is_empty() {
+                h.info_hash.clone()
+            } else {
+                h.link.clone()
+            };
+            seen.insert(key)
+        });
 
-    all_hits.sort_by(|a, b| b.seeders.cmp(&a.seeders).then_with(|| b.size.cmp(&a.size)));
-    if settings.results_limit > 0 && all_hits.len() > settings.results_limit {
-        all_hits.truncate(settings.results_limit);
+        all_hits.append(&mut hits);
+        statuses.append(&mut st);
+        all_hits.sort_by(|a, b| b.seeders.cmp(&a.seeders).then_with(|| b.size.cmp(&a.size)));
+        if settings.results_limit > 0 && all_hits.len() > settings.results_limit {
+            all_hits.truncate(settings.results_limit);
+        }
+
+        if let Some(tx) = &progress {
+            let _ = tx.send((all_hits.clone(), statuses.clone()));
+        }
     }
-
     Ok(SearchResponse { hits: all_hits, statuses })
 }
 
@@ -1157,7 +1173,7 @@ pub async fn resolve_download(
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let mut child = cmd.spawn().context("Could not run the plugin download helper.")?;
+    let child = cmd.spawn().context("Could not run the plugin download helper.")?;
     let output = tokio::time::timeout(Duration::from_secs(180), child.wait_with_output())
         .await
         .map_err(|_| anyhow!("Timed out waiting for the plugin to prepare that download."))?

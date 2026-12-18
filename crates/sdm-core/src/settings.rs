@@ -284,6 +284,9 @@ pub struct Settings {
     /// The left sidebar is open, and how wide it was dragged.
     pub sidebar_open: bool,
     pub sidebar_width: u32,
+    /// The torrent details pane under the list is open, and how tall it was dragged.
+    pub details_open: bool,
+    pub details_height: u32,
     /// Torrent engine settings (seeding, ports, limits, incomplete folder, RSS).
     pub torrent: TorrentSettings,
     /// Torrent & plugin search settings (nova3 Python plugins, Prowlarr, Jackett).
@@ -364,6 +367,8 @@ impl Default for Settings {
             window: None,
             sidebar_open: true,
             sidebar_width: 236,
+            details_open: true,
+            details_height: 250,
             torrent: TorrentSettings::default(),
             search: SearchSettings::default(),
         }
