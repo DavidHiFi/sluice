@@ -28,6 +28,9 @@ export struct Row {
     peers: string,
     up: string,
     ratio: string,
+    category: string,
+    finished-on: string,
+    folder: string,
 }
 
 export struct NavEntry {
@@ -146,6 +149,10 @@ export global Ui {
     // The left sidebar: open or folded to an icon rail, and how wide it was dragged.
     in-out property <bool> sidebar-open: true;
     in-out property <length> sidebar-width: 236px;
+    // 0 name, 1 size, 2 status, 3 seeds, 4 peers, 5 down, 6 up, 7 time left, 8 ratio, 9 added, 10 category, 11 finished, 12 save path.
+    in-out property <int> list-sort: 9;
+    in-out property <bool> list-sort-asc: false;
+    callback list-sorted();
 
     callback set-filter(string);
     callback set-page(string);
@@ -719,13 +726,69 @@ component ColumnLine inherits Rectangle {
     background: Mocha.surface0.with-alpha(0.55);
 }
 
+// One transfer-list heading: hover line, click to sort, right-click for the column menu.
+component SortHead inherits TouchArea {
+    in property <string> label;
+    in property <int> column;
+    in property <bool> end: false;
+    callback sort(int);
+    callback menu(length, length);
+
+    mouse-cursor: pointer;
+    accessible-role: button;
+    accessible-label: root.label;
+    property <bool> on: Ui.list-sort == root.column;
+    property <string> mark: root.on ? (Ui.list-sort-asc ? " ▲" : " ▼") : "";
+
+    pointer-event(e) => {
+        if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+            root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+    }
+    clicked => { root.sort(root.column); }
+
+    Rectangle {
+        y: parent.height - 2px;
+        height: 2px;
+        background: root.pressed ? Mocha.mauve : root.has-hover ? Mocha.blue : transparent;
+    }
+    if root.end: HorizontalLayout {
+        alignment: LayoutAlignment.end;
+        Text {
+            text: root.label + root.mark;
+            color: root.has-hover || root.on ? Mocha.text : Mocha.subtext0;
+            font-size: Mocha.fs-small;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if !root.end: HorizontalLayout {
+        alignment: LayoutAlignment.start;
+        Text {
+            text: root.label + root.mark;
+            color: root.has-hover || root.on ? Mocha.text : Mocha.subtext0;
+            font-size: Mocha.fs-small;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
 component ListHeader inherits Rectangle {
     in property <bool> show-size;
-    in property <bool> show-speed;
+    in property <bool> show-down;
     in property <bool> show-eta;
     in property <bool> show-added;
+    in property <bool> show-seeds;
+    in property <bool> show-peers;
+    in property <bool> show-up;
+    in property <bool> show-ratio;
+    in property <bool> show-category;
+    in property <bool> show-finished;
+    in property <bool> show-path;
     in property <bool> torrent;
-    // Flat like the search results header: labels only, no ring that promises a click.
+    callback sort(int);
+    callback heading-menu(length, length);
     height: 30px;
 
     HorizontalLayout {
@@ -733,25 +796,31 @@ component ListHeader inherits Rectangle {
         padding-left: 50px;
         padding-right: 32px;
         spacing: 12px;
-        Text { text: "Name"; horizontal-stretch: 1; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; }
+        SortHead { label: "Name"; column: 0; horizontal-stretch: 1; min-width: 140px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
         if root.show-size: ColumnLine { }
-        if root.show-size: Text { text: "Size"; width: 96px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-size: SortHead { label: "Size"; column: 1; end: true; width: 96px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
         ColumnLine { }
-        Text { text: "Status"; width: 132px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; }
-        if root.torrent && root.show-speed: ColumnLine { }
-        if root.torrent && root.show-speed: Text { text: "Seeds"; width: 52px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
-        if root.torrent && root.show-speed: ColumnLine { }
-        if root.torrent && root.show-speed: Text { text: "Peers"; width: 52px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
-        if root.show-speed: ColumnLine { }
-        if root.show-speed: Text { text: root.torrent ? "Down" : "Speed"; width: 92px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
-        if root.torrent && root.show-speed: ColumnLine { }
-        if root.torrent && root.show-speed: Text { text: "Up"; width: 92px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        SortHead { label: "Status"; column: 2; width: 132px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-seeds: ColumnLine { }
+        if root.show-seeds: SortHead { label: "Seeds"; column: 3; end: true; width: 52px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-peers: ColumnLine { }
+        if root.show-peers: SortHead { label: "Peers"; column: 4; end: true; width: 52px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-down: ColumnLine { }
+        if root.show-down: SortHead { label: root.torrent ? "Down" : "Speed"; column: 5; end: true; width: 92px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-up: ColumnLine { }
+        if root.show-up: SortHead { label: "Up"; column: 6; end: true; width: 92px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
         if root.show-eta: ColumnLine { }
-        if root.show-eta: Text { text: "Time left"; width: 82px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
-        if root.torrent && root.show-eta: ColumnLine { }
-        if root.torrent && root.show-eta: Text { text: "Ratio"; width: 52px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-eta: SortHead { label: "Time left"; column: 7; end: true; width: 82px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-ratio: ColumnLine { }
+        if root.show-ratio: SortHead { label: "Ratio"; column: 8; end: true; width: 52px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-category: ColumnLine { }
+        if root.show-category: SortHead { label: "Category"; column: 10; end: true; width: 110px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
         if root.show-added: ColumnLine { }
-        if root.show-added: Text { text: "Added"; width: 108px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-added: SortHead { label: "Added"; column: 9; end: true; width: 108px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-finished: ColumnLine { }
+        if root.show-finished: SortHead { label: "Finished"; column: 11; end: true; width: 108px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-path: ColumnLine { }
+        if root.show-path: SortHead { label: "Save path"; column: 12; end: true; width: 140px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
     }
 }
 
@@ -759,9 +828,16 @@ component DownloadRow inherits Rectangle {
     in property <Row> item;
     in property <int> index;
     in property <bool> show-size;
-    in property <bool> show-speed;
+    in property <bool> show-down;
     in property <bool> show-eta;
     in property <bool> show-added;
+    in property <bool> show-seeds;
+    in property <bool> show-peers;
+    in property <bool> show-up;
+    in property <bool> show-ratio;
+    in property <bool> show-category;
+    in property <bool> show-finished;
+    in property <bool> show-path;
     in property <bool> torrent;
     callback menu(length, length);
 
@@ -800,6 +876,7 @@ component DownloadRow inherits Rectangle {
         }
         VerticalLayout {
             horizontal-stretch: 1;
+            min-width: 140px;
             alignment: center;
             spacing: 6px;
             Text {
@@ -830,20 +907,26 @@ component DownloadRow inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.torrent && root.show-speed: ColumnLine { }
-        if root.torrent && root.show-speed: Text { text: root.item.seeds; width: 52px; color: Mocha.green; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
-        if root.torrent && root.show-speed: ColumnLine { }
-        if root.torrent && root.show-speed: Text { text: root.item.peers; width: 52px; color: Mocha.peach; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
-        if root.show-speed: ColumnLine { }
-        if root.show-speed: Text { text: root.item.speed; width: 92px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
-        if root.torrent && root.show-speed: ColumnLine { }
-        if root.torrent && root.show-speed: Text { text: root.item.up; width: 92px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-seeds: ColumnLine { }
+        if root.show-seeds: Text { text: root.item.seeds; width: 52px; color: Mocha.green; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-peers: ColumnLine { }
+        if root.show-peers: Text { text: root.item.peers; width: 52px; color: Mocha.peach; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-down: ColumnLine { }
+        if root.show-down: Text { text: root.item.speed; width: 92px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-up: ColumnLine { }
+        if root.show-up: Text { text: root.item.up; width: 92px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
         if root.show-eta: ColumnLine { }
         if root.show-eta: Text { text: root.item.eta; width: 82px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
-        if root.torrent && root.show-eta: ColumnLine { }
-        if root.torrent && root.show-eta: Text { text: root.item.ratio; width: 52px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-ratio: ColumnLine { }
+        if root.show-ratio: Text { text: root.item.ratio; width: 52px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-category: ColumnLine { }
+        if root.show-category: Text { text: root.item.category; width: 110px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
         if root.show-added: ColumnLine { }
         if root.show-added: Text { text: root.item.added; width: 108px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+        if root.show-finished: ColumnLine { }
+        if root.show-finished: Text { text: root.item.finished-on; width: 108px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+        if root.show-path: ColumnLine { }
+        if root.show-path: Text { text: root.item.folder; width: 140px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
     }
 
     ta := TouchArea {
@@ -1337,8 +1420,66 @@ component ListPage inherits Rectangle {
     in property <bool> show-speed;
     in property <bool> show-eta;
     in property <bool> show-added;
+    // The window's width, from outside: reading this page's own width here would loop the layout.
+    in property <length> window-width: 1120px;
     property <length> menu-x;
     property <length> menu-y;
+    property <length> col-x;
+    property <length> col-y;
+    // Until a heading menu is used, columns follow the window width. After that, the ticks win.
+    property <bool> cols-picked: false;
+    property <bool> pick-size: true;
+    property <bool> pick-seeds: true;
+    property <bool> pick-peers: true;
+    property <bool> pick-down: true;
+    property <bool> pick-up: true;
+    property <bool> pick-eta: true;
+    property <bool> pick-ratio: true;
+    property <bool> pick-added: true;
+    property <bool> pick-category: false;
+    property <bool> pick-finished: false;
+    property <bool> pick-path: false;
+    property <bool> on-size: cols-picked ? pick-size : show-size;
+    // The torrent-only columns need real room, or the name column is squeezed to nothing.
+    property <bool> on-seeds: Ui.torrent-mode && (cols-picked ? pick-seeds : show-speed && root.window-width >= 1000px);
+    property <bool> on-peers: Ui.torrent-mode && (cols-picked ? pick-peers : show-speed && root.window-width >= 1000px);
+    property <bool> on-down: cols-picked ? pick-down : show-speed;
+    property <bool> on-up: Ui.torrent-mode && (cols-picked ? pick-up : show-speed && root.window-width >= 1100px);
+    property <bool> on-eta: cols-picked ? pick-eta : show-eta;
+    property <bool> on-ratio: Ui.torrent-mode && (cols-picked ? pick-ratio : show-eta && root.window-width >= 1160px);
+    property <bool> on-added: cols-picked ? pick-added : show-added;
+    property <bool> on-category: Ui.torrent-mode && cols-picked && pick-category;
+    property <bool> on-finished: Ui.torrent-mode && cols-picked && pick-finished;
+    property <bool> on-path: Ui.torrent-mode && cols-picked && pick-path;
+
+    function take-columns() {
+        if !root.cols-picked {
+            root.pick-size = root.show-size;
+            root.pick-seeds = root.show-speed;
+            root.pick-peers = root.show-speed;
+            root.pick-down = root.show-speed;
+            root.pick-up = root.show-speed;
+            root.pick-eta = root.show-eta;
+            root.pick-ratio = root.show-eta;
+            root.pick-added = root.show-added;
+            root.cols-picked = true;
+        }
+    }
+    function pick(which: int) {
+        root.take-columns();
+        if (which == 1) { root.pick-size = !root.pick-size; }
+        else if (which == 3) { root.pick-seeds = !root.pick-seeds; }
+        else if (which == 4) { root.pick-peers = !root.pick-peers; }
+        else if (which == 5) { root.pick-down = !root.pick-down; }
+        else if (which == 6) { root.pick-up = !root.pick-up; }
+        else if (which == 7) { root.pick-eta = !root.pick-eta; }
+        else if (which == 8) { root.pick-ratio = !root.pick-ratio; }
+        else if (which == 9) { root.pick-added = !root.pick-added; }
+        else if (which == 10) { root.pick-category = !root.pick-category; }
+        else if (which == 11) { root.pick-finished = !root.pick-finished; }
+        else if (which == 12) { root.pick-path = !root.pick-path; }
+        colmenu.close();
+    }
 
     background: Mocha.card;
     border-radius: Mocha.r-card;
@@ -1398,11 +1539,31 @@ component ListPage inherits Rectangle {
     VerticalLayout {
         padding: 4px;
         ListHeader {
-            show-size: root.show-size;
-            show-speed: root.show-speed;
-            show-eta: root.show-eta;
-            show-added: root.show-added;
+            show-size: root.on-size;
+            show-down: root.on-down;
+            show-eta: root.on-eta;
+            show-added: root.on-added;
+            show-seeds: root.on-seeds;
+            show-peers: root.on-peers;
+            show-up: root.on-up;
+            show-ratio: root.on-ratio;
+            show-category: root.on-category;
+            show-finished: root.on-finished;
+            show-path: root.on-path;
             torrent: Ui.torrent-mode;
+            sort(col) => {
+                if (Ui.list-sort == col) { Ui.list-sort-asc = !Ui.list-sort-asc; }
+                else {
+                    Ui.list-sort = col;
+                    Ui.list-sort-asc = col == 0 || col == 2 || col == 7 || col == 10 || col == 12;
+                }
+                Ui.list-sorted();
+            }
+            heading-menu(ax, ay) => {
+                root.col-x = clamp(ax - root.absolute-position.x, 8px, max(8px, root.width - 220px));
+                root.col-y = clamp(ay - root.absolute-position.y, 8px, max(8px, root.height - 360px));
+                colmenu.show();
+            }
         }
         Rectangle { height: 1px; background: Mocha.surface0.with-alpha(0.8); }
         Rectangle {
@@ -1425,10 +1586,17 @@ component ListPage inherits Rectangle {
                     width: flick.width - 6px;
                     item: Ui.rows[self.i];
                     index: self.i;
-                    show-size: root.show-size;
-                    show-speed: root.show-speed;
-                    show-eta: root.show-eta;
-                    show-added: root.show-added;
+                    show-size: root.on-size;
+                    show-down: root.on-down;
+                    show-eta: root.on-eta;
+                    show-added: root.on-added;
+                    show-seeds: root.on-seeds;
+                    show-peers: root.on-peers;
+                    show-up: root.on-up;
+                    show-ratio: root.on-ratio;
+                    show-category: root.on-category;
+                    show-finished: root.on-finished;
+                    show-path: root.on-path;
                     torrent: Ui.torrent-mode;
                     menu(mx, my) => {
                         keys.focus();
@@ -1464,6 +1632,41 @@ component ListPage inherits Rectangle {
     menu := RowMenu {
         x: min(root.menu-x, root.width - 236px);
         y: min(root.menu-y, max(0px, root.height - 420px));
+    }
+
+    colmenu := PopupWindow {
+        x: root.col-x;
+        y: root.col-y;
+        width: 210px;
+        MenuPanel {
+            VerticalLayout {
+                padding: 5px;
+                spacing: 2px;
+                MenuRow { text: "Size"; icon: root.on-size ? Glyph.check : ""; clicked => { root.pick(1); } }
+                if Ui.torrent-mode: MenuRow { text: "Seeds"; icon: root.on-seeds ? Glyph.check : ""; clicked => { root.pick(3); } }
+                if Ui.torrent-mode: MenuRow { text: "Peers"; icon: root.on-peers ? Glyph.check : ""; clicked => { root.pick(4); } }
+                MenuRow { text: Ui.torrent-mode ? "Down speed" : "Speed"; icon: root.on-down ? Glyph.check : ""; clicked => { root.pick(5); } }
+                if Ui.torrent-mode: MenuRow { text: "Up speed"; icon: root.on-up ? Glyph.check : ""; clicked => { root.pick(6); } }
+                MenuRow { text: "Time left"; icon: root.on-eta ? Glyph.check : ""; clicked => { root.pick(7); } }
+                if Ui.torrent-mode: MenuRow { text: "Ratio"; icon: root.on-ratio ? Glyph.check : ""; clicked => { root.pick(8); } }
+                if Ui.torrent-mode: MenuRow { text: "Category"; icon: root.on-category ? Glyph.check : ""; clicked => { root.pick(10); } }
+                MenuRow { text: "Added"; icon: root.on-added ? Glyph.check : ""; clicked => { root.pick(9); } }
+                if Ui.torrent-mode: MenuRow { text: "Finished"; icon: root.on-finished ? Glyph.check : ""; clicked => { root.pick(11); } }
+                if Ui.torrent-mode: MenuRow { text: "Save path"; icon: root.on-path ? Glyph.check : ""; clicked => { root.pick(12); } }
+                Rectangle { height: 1px; background: Mocha.surface0; }
+                MenuRow {
+                    text: "Reset columns";
+                    icon: Glyph.refresh;
+                    clicked => {
+                        root.cols-picked = false;
+                        root.pick-category = false;
+                        root.pick-finished = false;
+                        root.pick-path = false;
+                        colmenu.close();
+                    }
+                }
+            }
+        }
     }
 
     public function focus-list() { keys.focus(); }
@@ -3355,6 +3558,7 @@ export component AppWindow inherits Window {
                     visible: Ui.page == "list";
                     width: parent.width;
                     height: parent.height;
+                    window-width: root.width;
                     show-size: root.width >= 600px;
                     show-speed: root.width >= 860px;
                     show-eta: root.width >= 980px;

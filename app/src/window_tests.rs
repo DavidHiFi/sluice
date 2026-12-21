@@ -116,6 +116,29 @@ fn typing_searches_once_and_stop_cancels_pending_input() {
 }
 
 #[test]
+fn clicking_a_torrent_heading_sorts_that_column() {
+    use slint::platform::PointerEventButton;
+    let app = window("list");
+    let ui = app.global::<Ui>();
+    ui.set_torrent_mode(true);
+    assert_eq!(ui.get_list_sort(), 9);
+    let name = ElementHandle::find_by_element_type_name(&app, "SortHead")
+        .find(|item| item.accessible_label().as_deref() == Some("Name"))
+        .expect("name heading");
+    let at = name.absolute_position();
+    let size = name.size();
+    println!("name heading at {at:?}, size {size:?}");
+    let position = LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0);
+    let button = PointerEventButton::Left;
+    app.window().dispatch_event(WindowEvent::PointerMoved { position });
+    app.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+    app.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+    mock_elapsed_time(Duration::from_millis(50));
+    assert_eq!(ui.get_list_sort(), 0);
+    assert!(ui.get_list_sort_asc());
+}
+
+#[test]
 fn dragging_a_search_divider_left_expands_the_column_on_its_right() {
     use slint::platform::PointerEventButton;
     let app = window("torrents");

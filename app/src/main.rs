@@ -461,6 +461,14 @@ fn make_row(d: &DownloadView, selected: bool, categories: &[Category], decimal: 
         peers: if d.torrent && running { d.peers.to_string().into() } else { SharedString::new() },
         up: if d.torrent && running && d.upload_speed > 0 { fmt::speed(d.upload_speed, decimal).into() } else { SharedString::new() },
         ratio: ratio(d).into(),
+        category: d
+            .category_id
+            .and_then(|id| categories.iter().find(|c| c.id == id))
+            .map(|c| c.name.as_str())
+            .unwrap_or("")
+            .into(),
+        finished_on: d.date_finished.map(|ms| fmt::when_at(ms, now)).unwrap_or_default().into(),
+        folder: d.folder.as_str().into(),
     }
 }
 
@@ -481,11 +489,71 @@ fn torrent_status(d: &DownloadView, pct: Option<u64>) -> Option<(String, i32)> {
 
 /// Sent divided by received, as a torrent client shows it; blank until it is known.
 fn ratio(d: &DownloadView) -> String {
-    if !d.torrent || !d.status.is_running() {
+    if !d.torrent || (d.downloaded == 0 && d.uploaded == 0) {
         return String::new();
     }
     let got = d.downloaded.max(1);
     format!("{:.2}", d.uploaded as f64 / got as f64)
+}
+
+/// Column order for the transfer list. Missing numbers stay at the bottom.
+fn column_order(a: &DownloadView, b: &DownloadView, col: i32, asc: bool, categories: &[Category]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let text = |x: &str, y: &str| {
+        let ord = x.to_lowercase().cmp(&y.to_lowercase());
+        if asc { ord } else { ord.reverse() }
+    };
+    let num = |x: u64, y: u64| if asc { x.cmp(&y) } else { y.cmp(&x) };
+    let missing_last = |gone_a: bool, gone_b: bool, ord: Ordering| match (gone_a, gone_b) {
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        _ => ord,
+    };
+    let cat = |d: &DownloadView| {
+        d.category_id.and_then(|id| categories.iter().find(|c| c.id == id)).map(|c| c.name.as_str()).unwrap_or("")
+    };
+    let rank = |d: &DownloadView| {
+        if d.seeding {
+            1
+        } else {
+            match d.status {
+                Status::Downloading => 0,
+                Status::Queued => 2,
+                Status::Paused => 3,
+                Status::Retrying => 4,
+                Status::Added => 5,
+                Status::Failed => 6,
+                Status::Completed => 7,
+            }
+        }
+    };
+    match col {
+        0 => text(&a.name, &b.name),
+        1 => missing_last(a.size.is_none(), b.size.is_none(), num(a.size.unwrap_or(0), b.size.unwrap_or(0))),
+        2 => {
+            let ord = rank(a).cmp(&rank(b));
+            if asc { ord } else { ord.reverse() }
+        }
+        3 => num(a.seeds as u64, b.seeds as u64),
+        4 => num(a.peers as u64, b.peers as u64),
+        5 => num(a.speed, b.speed),
+        6 => num(a.upload_speed, b.upload_speed),
+        7 => missing_last(a.eta_secs.is_none(), b.eta_secs.is_none(), num(a.eta_secs.unwrap_or(0), b.eta_secs.unwrap_or(0))),
+        8 => {
+            let key = |d: &DownloadView| d.torrent.then(|| d.uploaded.saturating_mul(1000) / d.downloaded.max(1));
+            missing_last(key(a).is_none(), key(b).is_none(), num(key(a).unwrap_or(0), key(b).unwrap_or(0)))
+        }
+        10 => text(cat(a), cat(b)),
+        11 => missing_last(a.date_finished.is_none(), b.date_finished.is_none(), {
+            let ord = a.date_finished.unwrap_or(0).cmp(&b.date_finished.unwrap_or(0));
+            if asc { ord } else { ord.reverse() }
+        }),
+        12 => text(&a.folder, &b.folder),
+        _ => {
+            let ord = a.date_added.cmp(&b.date_added);
+            if asc { ord } else { ord.reverse() }
+        }
+    }
 }
 
 /// The torrent side filters, the same set a classic torrent client shows.
@@ -554,7 +622,11 @@ fn refresh(app: &AppWindow, v: &mut View) {
             let pos: std::collections::HashMap<i64, usize> = order.iter().enumerate().map(|(i, id)| (*id, i)).collect();
             shown.sort_by_key(|d| pos.get(&d.id).copied().unwrap_or(usize::MAX));
         }
-        None => shown.sort_by(|a, b| b.date_added.cmp(&a.date_added).then(b.id.cmp(&a.id))),
+        None => {
+            let col = ui.get_list_sort();
+            let asc = ui.get_list_sort_asc();
+            shown.sort_by(|a, b| column_order(a, b, col, asc, &categories).then(b.id.cmp(&a.id)));
+        }
     }
 
     let present: HashSet<i64> = shown.iter().map(|d| d.id).collect();
@@ -913,6 +985,14 @@ fn wire_list(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>) {
     {
         let (weak, view) = (weak.clone(), view.clone());
         ui.on_search_edited(move |_| {
+            if let Some(app) = weak.upgrade() {
+                refresh(&app, &mut view.borrow_mut());
+            }
+        });
+    }
+    {
+        let (weak, view) = (weak.clone(), view.clone());
+        ui.on_list_sorted(move || {
             if let Some(app) = weak.upgrade() {
                 refresh(&app, &mut view.borrow_mut());
             }
