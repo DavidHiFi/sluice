@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const src = process.env.SDM_EXTENSION_SRC || path.resolve(here, '../src');
+const src = process.env.SLUICE_EXTENSION_SRC || path.resolve(here, '../src');
 const protocolUrl = pathToFileURL(path.join(src, 'protocol.js')).href;
 
 let native = async () => { throw new Error('no fake native host set'); };
@@ -260,7 +260,7 @@ for (const errorText of ['Native host has exited.', 'Error when communicating wi
     const reply = await add(batch(2), {silentAdd:false});
     assert.deepEqual(deliveries, ['native']);
     assert.equal(reply.ok,false);
-    assert.match(reply.error,/confirm|check Seamless/i);
+    assert.match(reply.error,/confirm|check Sluice/i);
   });
 }
 

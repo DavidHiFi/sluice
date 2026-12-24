@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 /// above `out` (for a cross build that is `<target>/<triple>/<profile>`). Only
 /// that folder counts: a farther folder named `build`, or another profile or
 /// target, could hold stale or foreign programs. When the build folder lives
-/// apart from the programs, set `SDM_PAYLOAD_DIR`.
+/// apart from the programs, set `SLUICE_PAYLOAD_DIR`.
 pub fn release_dir(out_dir: &Path) -> PathBuf {
     out_dir
         .ancestors()

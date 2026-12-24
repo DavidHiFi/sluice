@@ -6,7 +6,7 @@ import { Button, Card, Switch, SettingRow, Bar } from "../../app/ui/widgets.slin
 // One window for installing, updating and removing.
 // page: "welcome", "working", "done", "remove", "failed".
 export component SetupWindow inherits Window {
-    title: root.removing ? "Remove Seamless Download Manager" : "Install Seamless Download Manager";
+    title: root.removing ? "Remove Sluice" : "Install Sluice";
     icon: @image-url("../../app/assets/icon-128.png");
     background: transparent;
     width: 520px;
@@ -57,7 +57,7 @@ export component SetupWindow inherits Window {
                 alignment: center;
                 spacing: 3px;
                 Text {
-                    text: "Seamless Download Manager";
+                    text: "Sluice";
                     color: Mocha.text;
                     font-size: Mocha.fs-title;
                     font-weight: 600;

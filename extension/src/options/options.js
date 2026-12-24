@@ -126,7 +126,7 @@ port.addEventListener('change', async () => {
     portNote.className = 'hint bad-text';
     return;
   }
-  portNote.textContent = 'Leave empty to use the one Seamless reports.';
+  portNote.textContent = 'Leave empty to use the one Sluice reports.';
   portNote.className = 'hint';
   await commit({ manualPort: parsed });
   refreshStatus();
@@ -148,11 +148,11 @@ async function refreshStatus() {
   if (reply?.ok) {
     chip.classList.add('ok');
     chip.textContent = 'Connected';
-    statusNote.textContent = 'Downloads you catch will go straight to Seamless.';
+    statusNote.textContent = 'Downloads you catch will go straight to Sluice.';
   } else {
     chip.classList.add('bad');
     chip.textContent = 'Not running';
-    statusNote.textContent = reply?.error || 'Seamless is not running. Open it, or start a download and it opens by itself.';
+    statusNote.textContent = reply?.error || 'Sluice is not running. Open it, or start a download and it opens by itself.';
   }
 }
 

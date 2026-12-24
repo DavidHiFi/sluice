@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sdm-engine", "crates/sdm-core", "crates/sdm-api", "crates/sdm-ffi", "crates/sdm-mcp", "app", "host", "setup"]
+members = ["crates/sluice-engine", "crates/sluice-core", "crates/sluice-api", "crates/sluice-ffi", "crates/sluice-mcp", "app", "host", "setup"]
 
 [workspace.package]
 version = "0.2.0"
@@ -26,9 +26,9 @@ getrandom = "0.3"
 tempfile = "3"
 regex = "1"
 roxmltree = "0.21"
-sdm-engine = { path = "crates/sdm-engine" }
-sdm-core = { path = "crates/sdm-core" }
-sdm-api = { path = "crates/sdm-api" }
+sluice-engine = { path = "crates/sluice-engine" }
+sluice-core = { path = "crates/sluice-core" }
+sluice-api = { path = "crates/sluice-api" }
 
 [profile.release]
 opt-level = 3
@@ -39,7 +39,7 @@ panic = "abort"
 
 # The engine library runs inside Windhawk's process, so a bug there must never end that
 # process: unwind, so sdm_call and sdm_stop catch it, and keep a .pdb for crash dumps.
-# Build with `cargo build --profile release-dll -p sdm-ffi`.
+# Build with `cargo build --profile release-dll -p sluice-ffi`.
 [profile.release-dll]
 inherits = "release"
 panic = "unwind"

@@ -103,6 +103,9 @@ def retrieve_url(url: str, custom_headers: Mapping[str, str] = {}, request_data:
     except urllib.error.URLError as errno:
         print(f"Connection error: {errno.reason}", file=sys.stderr)
         return ""
+    except TimeoutError:
+        print("Connection error: the site stopped answering", file=sys.stderr)
+        return ""
 
     # Check if it is gzipped
     if data[:2] == b'\x1f\x8b':
@@ -137,7 +140,7 @@ def download_file(url: str, referer: Optional[str] = None, ssl_context: Optional
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()), urllib.request.HTTPSHandler(context=ssl_context))
     # Local change 2026-12-11: indexers (Prowlarr, Jackett) often answer a download
     # link with a redirect to a magnet link, which urllib refuses to follow. Hand the
-    # magnet straight to qBittorrent instead of failing. A busy or briefly broken site
+    # magnet straight back instead of failing. A busy or briefly broken site
     # (429, 5xx) gets two more tries a few seconds apart.
     for attempt in range(3):
         try:

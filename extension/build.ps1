@@ -60,9 +60,9 @@ function Compress-ExtensionFolder([string]$Folder, [string]$Destination) {
     }
 }
 
-$xpi = Join-Path $dist 'seamless-download-manager.xpi'
+$xpi = Join-Path $dist 'sluice.xpi'
 Compress-ExtensionFolder (Join-Path $dist 'firefox') $xpi
-$chromiumZip = Join-Path $dist 'seamless-download-manager-chromium.zip'
+$chromiumZip = Join-Path $dist 'sluice-chromium.zip'
 Compress-ExtensionFolder (Join-Path $dist 'chromium') $chromiumZip
 
 Write-Host "Chromium folder : $(Join-Path $dist 'chromium')"

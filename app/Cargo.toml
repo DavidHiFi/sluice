@@ -1,18 +1,18 @@
 [package]
-name = "seamless-download-manager"
+name = "sluice"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 build = "build.rs"
 
 [[bin]]
-name = "seamless-download-manager"
+name = "sluice"
 path = "src/main.rs"
 
 [dependencies]
-sdm-core.workspace = true
-sdm-api.workspace = true
-sdm-engine.workspace = true
+sluice-core.workspace = true
+sluice-api.workspace = true
+sluice-engine.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true

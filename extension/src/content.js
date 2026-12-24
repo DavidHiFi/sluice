@@ -1,7 +1,7 @@
 (() => {
   const api = globalThis.browser ?? globalThis.chrome;
-  if (!api?.runtime?.id || window.top !== window || window.__sdmContent) return;
-  window.__sdmContent = true;
+  if (!api?.runtime?.id || window.top !== window || window.__sluiceContent) return;
+  window.__sluiceContent = true;
 
   let pageButtons = true;
   let bypassKey = 'delete';
@@ -115,7 +115,7 @@
   function ensureRoot() {
     if (root) return;
     host = document.createElement('div');
-    host.id = 'sdm-root';
+    host.id = 'sluice-root';
     host.style.cssText = 'all: initial; position: fixed; inset: 0 auto auto 0; width: 0; height: 0; z-index: 2147483647;';
     root = host.attachShadow({ mode: 'closed' });
     const style = document.createElement('style');
@@ -275,7 +275,7 @@
     const head = document.createElement('header');
     const title = document.createElement('span');
     title.className = 'title';
-    title.textContent = `Download with Seamless (${mediaItems.length})`;
+    title.textContent = `Download with Sluice (${mediaItems.length})`;
     const fold = document.createElement('button');
     fold.className = 'icon';
     fold.setAttribute('aria-label', overlayCollapsed ? 'Show the list' : 'Hide the list');

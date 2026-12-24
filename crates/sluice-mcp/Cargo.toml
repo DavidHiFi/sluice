@@ -1,0 +1,14 @@
+[package]
+name = "sluice-mcp"
+version = "0.2.0"
+edition = "2024"
+
+[[bin]]
+name = "sluice-mcp"
+path = "src/main.rs"
+
+[dependencies]
+sluice-core = { path = "../sluice-core" }
+serde_json.workspace = true
+tokio.workspace = true
+reqwest = { workspace = true, features = ["json"] }

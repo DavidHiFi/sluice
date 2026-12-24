@@ -1,12 +1,12 @@
 [package]
-name = "sdm-setup"
+name = "sluice-setup"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 build = "build.rs"
 
 [[bin]]
-name = "seamless-download-manager-setup"
+name = "sluice-setup"
 path = "src/main.rs"
 
 [dependencies]

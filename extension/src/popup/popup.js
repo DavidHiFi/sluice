@@ -24,7 +24,7 @@ function setStatus(reply) {
   }
   chip.classList.add('bad');
   chip.textContent = 'Not running';
-  note.textContent = reply?.error || 'Seamless is not running. Open it, or start a download and it opens by itself.';
+  note.textContent = reply?.error || 'Sluice is not running. Open it, or start a download and it opens by itself.';
   note.hidden = false;
 }
 

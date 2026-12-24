@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
-//! Installer and remover for Seamless Download Manager, current user only; programs go in `%LOCALAPPDATA%\SeamlessDownloadManager\bin`.
-//! `--silent` installs or removes (`--uninstall`) with no window; options `--no-autostart`, `--no-start-menu`, `--no-browsers`, `--open`, `--delete-data`; exit 0 or 1, reason in `%TEMP%\seamless-download-manager-setup-log.txt`.
+//! Installer and remover for Sluice, current user only; programs go in `%LOCALAPPDATA%\Sluice\bin`.
+//! `--silent` installs or removes (`--uninstall`) with no window; options `--no-autostart`, `--no-start-menu`, `--no-browsers`, `--open`, `--delete-data`; exit 0 or 1, reason in `%TEMP%\sluice-setup-log.txt`.
 
 mod sys;
 
@@ -14,11 +14,11 @@ use slint::ComponentHandle;
 slint::include_modules!();
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const APP_EXE: &str = "seamless-download-manager.exe";
-const HOST_EXE: &str = "sdm-host.exe";
+const APP_EXE: &str = "sluice.exe";
+const HOST_EXE: &str = "sluice-host.exe";
 const UNINSTALL_EXE: &str = "uninstall.exe";
-const APP_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/seamless-download-manager.exe"));
-const HOST_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sdm-host.exe"));
+const APP_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sluice.exe"));
+const HOST_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sluice-host.exe"));
 
 #[derive(Clone, Copy)]
 struct Choices {
@@ -31,7 +31,7 @@ struct Choices {
 
 fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("SeamlessDownloadManager")
+    base.join("Sluice")
 }
 
 fn bin_dir() -> PathBuf {
@@ -40,7 +40,7 @@ fn bin_dir() -> PathBuf {
 
 fn log(line: &str) {
     use std::io::Write;
-    let path = std::env::temp_dir().join("seamless-download-manager-setup-log.txt");
+    let path = std::env::temp_dir().join("sluice-setup-log.txt");
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(f, "{line}");
     }
@@ -87,7 +87,7 @@ fn main() {
     finish_temp_copy(&args);
 }
 
-const MOVED_PREFIX: &str = "sdm-remove-old-";
+const MOVED_PREFIX: &str = "sluice-remove-old-";
 
 /// Files moved out of the app folder because a process still held them.
 static MOVED_OUT: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
@@ -395,10 +395,10 @@ mod payload_tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    const FILES: [&str; 2] = ["seamless-download-manager.exe", "sdm-host.exe"];
+    const FILES: [&str; 2] = ["sluice.exe", "sluice-host.exe"];
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sdm-payload-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sluice-payload-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -415,18 +415,18 @@ mod payload_tests {
     fn finds_the_programs_with_the_older_build_layout() {
         let root = scratch("old");
         programs(&root.join("release"));
-        let out = root.join("release/build/sdm-setup-0123abcd/out");
+        let out = root.join("release/build/sluice-setup-0123abcd/out");
         assert_eq!(release_dir(&out), root.join("release"));
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn finds_the_programs_with_the_newer_build_layout() {
-        // Cargo 1.100 on Warden: target/release/build/sdm-setup/<hash>/out. Three
+        // Cargo 1.100 on Warden: target/release/build/sluice-setup/<hash>/out. Three
         // folders up is target/release/build, which never holds the programs.
         let root = scratch("new");
         programs(&root.join("release"));
-        let out = root.join("release/build/sdm-setup/00c5cc560208e7c5/out");
+        let out = root.join("release/build/sluice-setup/00c5cc560208e7c5/out");
         assert_eq!(release_dir(&out), root.join("release"));
         fs::remove_dir_all(&root).unwrap();
     }
@@ -438,7 +438,7 @@ mod payload_tests {
         let root = scratch("named");
         programs(&root);
         let target = root.join("build/target");
-        let out = target.join("release/build/sdm-setup/abcd/out");
+        let out = target.join("release/build/sluice-setup/abcd/out");
         assert_eq!(release_dir(&out), target.join("release"));
         fs::remove_dir_all(&root).unwrap();
     }
@@ -447,7 +447,7 @@ mod payload_tests {
     fn a_cross_build_uses_its_own_target_folder() {
         let root = scratch("cross");
         programs(&root.join("release"));
-        let out = root.join("aarch64-pc-windows-msvc/release/build/sdm-setup/abcd/out");
+        let out = root.join("aarch64-pc-windows-msvc/release/build/sluice-setup/abcd/out");
         assert_eq!(release_dir(&out), root.join("aarch64-pc-windows-msvc/release"));
         fs::remove_dir_all(&root).unwrap();
     }
@@ -473,7 +473,7 @@ mod tests {
 
     #[test]
     fn reads_port_and_key() {
-        let dir = std::env::temp_dir().join(format!("sdm-setup-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sluice-setup-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let p = dir.join("settings.json");
         fs::write(&p, "\u{feff}{\"api_port\":15161,\"api_key\":\"abc\",\"other\":1}").unwrap();
@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn place_replaces_a_file() {
-        let dir = std::env::temp_dir().join(format!("sdm-setup-place-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sluice-setup-place-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let p = dir.join("a.exe");
         place(&p, b"one").unwrap();

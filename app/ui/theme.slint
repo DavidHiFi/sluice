@@ -82,4 +82,20 @@ export global Glyph {
     out property <string> shield: "\u{f132}";
     out property <string> list-ol: "\u{f0cb}";
     out property <string> edit: "\u{f040}";
+
+    // How far right of its own box the font draws each glyph, in font sizes (measured from the font).
+    // Icon moves the glyph back by this much, so every icon sits dead centre.
+    public pure function shift(g: string) -> float {
+        if g == folder-open { return 0.2121; }
+        if g == link { return 0.2369; }
+        if g == list-ol { return 0.1475; }
+        if g == list { return 0.1395; }
+        if g == cog { return 0.1281; }
+        if g == refresh || g == power || g == shield { return 0.125; }
+        if g == bell || g == chevron || g == trash || g == copy || g == magnet { return 0.0964; }
+        if g == plus { return 0.0674; }
+        if g == play || g == stop || g == up || g == down || g == file || g == archive || g == video || g == audio || g == image || g == doc { return 0.0385; }
+        if g == pause || g == close || g == chevron-left || g == chevron-right { return 0; }
+        return 0.1538;
+    }
 }

@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use sdm_core::AddRequest;
+use sluice_core::AddRequest;
 
 #[derive(Default)]
 pub struct AddInbox {

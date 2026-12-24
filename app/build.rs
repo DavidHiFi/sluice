@@ -7,5 +7,5 @@ fn main() {
             .with_debug_info(std::env::var("PROFILE").is_ok_and(|p| p == "debug")),
     )
     .expect("the window layout failed to compile");
-    embed_resource::compile("assets/sdm.rc", embed_resource::NONE).manifest_required().expect("icon resource");
+    embed_resource::compile("assets/sluice.rc", embed_resource::NONE).manifest_required().expect("icon resource");
 }

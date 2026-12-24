@@ -31,6 +31,7 @@
 
 import importlib
 import pathlib
+import socket
 import sys
 
 # qbt tend to run this script in 'isolate mode' so append the current path manually
@@ -43,6 +44,9 @@ import helpers
 # enable SOCKS proxy for all plugins by default
 helpers.enable_socks_proxy(True)
 
+# Local change: a site that stops answering must not hang the download.
+socket.setdefaulttimeout(30)
+
 if __name__ == '__main__':
     prog_name = sys.argv[0]
 
@@ -54,7 +58,8 @@ if __name__ == '__main__':
 
     try:
         module = importlib.import_module(f"engines.{engine_name}")
-        engine_class = getattr(module, engine_name)
+        engine_class = getattr(module, engine_name, None) or next(
+            c for n, c in vars(module).items() if n.lower() == engine_name.lower() and isinstance(c, type))
         engine = engine_class()
     except Exception as e:  # noqa: BLE001
         print(repr(e), file=sys.stderr)

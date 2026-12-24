@@ -254,7 +254,7 @@ async function sendCapture({ ctx, verdict, entry, tabId, options }) {
   const reply = await protocol.add([item], { silentAdd: options.silentAdd, silentStart: options.silentStart });
   if (reply.ok) {
     if (options.closeTab) await closeEmptyTab(tabId, ctx.chain);
-    if (options.silentAdd) notify(tabId, 'Sent to Seamless.', 'ok');
+    if (options.silentAdd) notify(tabId, 'Sent to Sluice.', 'ok');
     return { accepted: true };
   }
   notify(tabId, `The browser is keeping this download. ${reply.error}`, 'error');
@@ -321,7 +321,7 @@ async function finishHandoff(id) {
   }
   if (!item?.filename || item.exists === false) return;
   const reply = await protocol.handoff({ path: item.filename, url: entry.url, referrer: entry.referrer });
-  if (!reply.ok) notify(-1, `A finished download could not be handed to Seamless. ${reply.error}`, 'error');
+  if (!reply.ok) notify(-1, `A finished download could not be handed to Sluice. ${reply.error}`, 'error');
 }
 
 async function handleCreated(item) {
@@ -465,7 +465,7 @@ function pushMedia(tabId) {
 async function sendItems(items, tabId, options) {
   const reply = await protocol.add(items, { silentAdd: options.silentAdd, silentStart: options.silentStart });
   if (reply.ok) {
-    if (options.silentAdd) notify(tabId, items.length > 1 ? `Sent ${items.length} links to Seamless.` : 'Sent to Seamless.', 'ok');
+    if (options.silentAdd) notify(tabId, items.length > 1 ? `Sent ${items.length} links to Sluice.` : 'Sent to Sluice.', 'ok');
   } else {
     notify(tabId, reply.error, 'error');
   }
@@ -516,14 +516,14 @@ async function onMenuClick(info, tab) {
   await ready;
   const options = await getOptions();
   const tabId = tab?.id ?? -1;
-  if (info.menuItemId === 'sdm-link') {
+  if (info.menuItemId === 'sluice-link') {
     const link = info.linkUrl || info.srcUrl;
     if (!isHttpUrl(link)) {
-      notify(tabId, 'Seamless can only take web links. Let the browser save this one.', 'error');
+      notify(tabId, 'Sluice can only take web links. Let the browser save this one.', 'error');
       return;
     }
     await sendLinks([{ link }], tab, options, info.pageUrl);
-  } else if (info.menuItemId === 'sdm-selection') {
+  } else if (info.menuItemId === 'sluice-selection') {
     const links = await collectFromTab(tab);
     if (links.length === 0) {
       notify(tabId, 'No links in the selection. Select some text that contains links first.', 'error');
@@ -541,8 +541,8 @@ function setupMenus() {
       const options = await getOptions();
       if (!options.contextMenu) return;
       const quiet = () => void api.runtime.lastError;
-      api.contextMenus.create({ id: 'sdm-link', title: 'Download with Seamless', contexts: ['link', 'audio', 'video', 'image'] }, quiet);
-      api.contextMenus.create({ id: 'sdm-selection', title: 'Download selected links', contexts: ['selection'] }, quiet);
+      api.contextMenus.create({ id: 'sluice-link', title: 'Download with Sluice', contexts: ['link', 'audio', 'video', 'image'] }, quiet);
+      api.contextMenus.create({ id: 'sluice-selection', title: 'Download selected links', contexts: ['selection'] }, quiet);
     } catch {}
   });
   return menuChain;

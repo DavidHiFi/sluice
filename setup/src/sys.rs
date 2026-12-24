@@ -20,10 +20,10 @@ use windows::Win32::UI::Shell::{FOLDERID_Programs, IShellLinkW, KNOWN_FOLDER_FLA
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const INSTANCE: PCWSTR = w!("Local\\SeamlessDownloadManager");
+const INSTANCE: PCWSTR = w!("Local\\Sluice");
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE: PCWSTR = w!("SeamlessDownloadManager");
-const UNINSTALL_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SeamlessDownloadManager");
+const RUN_VALUE: PCWSTR = w!("Sluice");
+const UNINSTALL_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Sluice");
 
 /// True while the app or the Windhawk mod's engine holds the shared lock.
 pub fn instance_running() -> bool {
@@ -68,7 +68,7 @@ pub fn start_menu_shortcut() -> Result<PathBuf> {
         if dir.as_os_str().is_empty() {
             bail!("could not find the Start menu folder");
         }
-        Ok(dir.join("Seamless Download Manager.lnk"))
+        Ok(dir.join("Sluice.lnk"))
     }
 }
 
@@ -111,7 +111,7 @@ pub fn set_autostart(exe: Option<&Path>) -> Result<()> {
         let mut key = HKEY::default();
         RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_SET_VALUE, &mut key).ok().context("could not open the startup list")?;
         let result = match exe {
-            Some(exe) => set_sz(key, "SeamlessDownloadManager", &format!("\"{}\" --background", exe.display())),
+            Some(exe) => set_sz(key, "Sluice", &format!("\"{}\" --background", exe.display())),
             None => {
                 let r = RegDeleteValueW(key, RUN_VALUE);
                 if r.is_err() && r.0 != 2 { r.ok().map_err(Into::into) } else { Ok(()) }
@@ -131,14 +131,14 @@ pub fn register_uninstall(bin: &Path, app: &Path, uninstaller: &Path, version: &
             .context("could not add the app to Settings > Apps")?;
         let u = uninstaller.display();
         let result = (|| -> Result<()> {
-            set_sz(key, "DisplayName", "Seamless Download Manager")?;
+            set_sz(key, "DisplayName", "Sluice")?;
             set_sz(key, "DisplayVersion", version)?;
             set_sz(key, "DisplayIcon", &format!("{},0", app.display()))?;
             set_sz(key, "Publisher", "DavidHiFi")?;
             set_sz(key, "InstallLocation", &bin.display().to_string())?;
             set_sz(key, "UninstallString", &format!("\"{u}\" --uninstall"))?;
             set_sz(key, "QuietUninstallString", &format!("\"{u}\" --uninstall --silent"))?;
-            set_sz(key, "URLInfoAbout", "https://github.com/DavidHiFi/seamless-download-manager")?;
+            set_sz(key, "URLInfoAbout", "https://github.com/DavidHiFi/sluice")?;
             set_dword(key, "EstimatedSize", size_kb)?;
             set_dword(key, "NoModify", 1)?;
             set_dword(key, "NoRepair", 1)?;
@@ -181,7 +181,7 @@ pub fn installed_version() -> Option<String> {
 /// Runs the remover again from a temp copy, so the real one can be deleted.
 pub fn relaunch_from_temp(args: &[String]) -> Result<()> {
     let me = std::env::current_exe()?;
-    let copy = std::env::temp_dir().join(format!("sdm-remove-{}.exe", std::process::id()));
+    let copy = std::env::temp_dir().join(format!("sluice-remove-{}.exe", std::process::id()));
     std::fs::copy(&me, &copy).context("copy")?;
     let mut all: Vec<&str> = args.iter().map(String::as_str).collect();
     all.push("--from-temp");

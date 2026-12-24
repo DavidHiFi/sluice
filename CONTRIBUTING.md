@@ -1,10 +1,10 @@
-# Contributing to Seamless Download Manager
+# Contributing to Sluice
 
 Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 
 ## Reporting a bug
 
-[Open an issue](https://github.com/DavidHiFi/seamless-download-manager/issues/new) and include:
+[Open an issue](https://github.com/DavidHiFi/sluice/issues/new) and include:
 
 - what you did, what you expected and what happened instead
 - your Windows version, your browser, and the app version from **About**

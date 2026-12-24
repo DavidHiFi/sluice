@@ -34,6 +34,7 @@
 import importlib
 import multiprocessing as MP
 import pathlib
+import socket
 import sys
 import traceback
 import urllib.parse
@@ -54,6 +55,9 @@ import helpers
 
 # enable SOCKS proxy for all plugins by default
 helpers.enable_socks_proxy(True)
+
+# Local change: a site that stops answering must not hang its plugin.
+socket.setdefaulttimeout(20)
 
 THREADED: bool = True
 try:
@@ -144,8 +148,8 @@ def import_engine(engine_module_name: EngineModuleName) -> Optional[type[Engine]
                 if attr.lower() == engine_module_name.lower() and isinstance(getattr(engine_module, attr), type):
                     engine_class = getattr(engine_module, attr)
                     break
-    except Exception:  # noqa: BLE001, S110
-        pass
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
 
     engine_dict[engine_module_name] = engine_class
     return engine_class
@@ -260,7 +264,8 @@ if __name__ == "__main__":
         search_success = False
         # fail soft (2026-12-02): one dead engine must not error out a search that
         # other engines answered, so any success is enough for exit code 0
-        if THREADED:
+        # Local change: the app starts one Python per plugin, which needs no worker of its own.
+        if THREADED and len(engines) > 1:
             processes = max(min(len(engines), MAX_THREADS), 1)
             # cannot use `forkserver` as it will interfere with `helpers.enable_socks_proxy()`
             with MP.get_context("spawn").Pool(processes) as pool:

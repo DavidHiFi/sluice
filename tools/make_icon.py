@@ -1,9 +1,9 @@
-"""Draw the Seamless Download Manager icon the way every Mocha app icon is drawn: the mark in
+"""Draw the Sluice icon the way every Mocha app icon is drawn: the mark in
 crust #11111B on the blue to mauve tile (corner 0.26 of the side, diagonal blend #89B4FA to
 #CBA6F7), the same tile as the Mocha Steam, T3, Ableton and Yapfast icons and the tray badges.
 The mark is a down arrow into a tray, thick enough to read at taskbar size.
 
-Writes app/assets/sdm.ico (16 to 256), app/assets/icon-128.png and docs/icon-512.png."""
+Writes app/assets/sluice.ico (16 to 256), app/assets/icon-128.png and docs/icon-512.png."""
 import io
 import os
 import struct
@@ -57,7 +57,7 @@ def write_ico(images, path):
 
 if __name__ == "__main__":
     ims = [render(s) for s in SIZES]
-    write_ico(ims, os.path.join(ROOT, "app", "assets", "sdm.ico"))
+    write_ico(ims, os.path.join(ROOT, "app", "assets", "sluice.ico"))
     render(128).save(os.path.join(ROOT, "app", "assets", "icon-128.png"))
     os.makedirs(os.path.join(ROOT, "docs"), exist_ok=True)
     render(512).save(os.path.join(ROOT, "docs", "icon-512.png"))

@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use sdm_core::checksum::{self, HashKind};
-use sdm_core::util::{BatchPadding, expand_batch};
-use sdm_core::{AddRequest, PerHostRule, PowerAction, Settings};
+use sluice_core::checksum::{self, HashKind};
+use sluice_core::util::{BatchPadding, expand_batch};
+use sluice_core::{AddRequest, PerHostRule, PowerAction, Settings};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::{AppWindow, BatchBox, PowerBox, Prefs, SiteBox, SiteView, Sites, SumBox, Update, View};
@@ -23,13 +23,13 @@ thread_local! {
 }
 
 /// A toast from a callback that has only the window, run on the window thread.
-fn toast(app: &AppWindow, text: impl Into<SharedString>, tone: i32) {
+pub fn toast(app: &AppWindow, text: impl Into<SharedString>, tone: i32) {
     if let Some(view) = VIEW.with(|v| v.borrow().clone()) {
         crate::toast(app, &view, text, tone);
     }
 }
 
-fn manager() -> Option<std::sync::Arc<sdm_core::Manager>> {
+fn manager() -> Option<std::sync::Arc<sluice_core::Manager>> {
     VIEW.with(|v| v.borrow().as_ref().map(|view| view.borrow().manager.clone()))
 }
 
@@ -284,7 +284,7 @@ fn finish_power(app: &AppWindow) {
 
 fn run_power(action: PowerAction) -> Result<(), String> {
     // For tests: write down what would happen and do nothing.
-    if std::env::var_os("SDM_POWER_DRY_RUN").is_some() {
+    if std::env::var_os("SLUICE_POWER_DRY_RUN").is_some() {
         let note = crate::data_dir().join("power-dry-run.txt");
         return std::fs::write(note, format!("{}\n", action.as_str())).map_err(|e| e.to_string());
     }
@@ -401,7 +401,7 @@ pub fn save_prefs(app: &AppWindow, s: &mut Settings) -> Result<(), String> {
 
 // ---------- update check ----------
 
-const RELEASES: &str = "https://api.github.com/repos/DavidHiFi/seamless-download-manager/releases/latest";
+const RELEASES: &str = "https://api.github.com/repos/DavidHiFi/sluice/releases/latest";
 
 /// True when `tag` (like v1.4.0) is a later version than `current`.
 pub fn is_newer(tag: &str, current: &str) -> bool {
@@ -461,7 +461,7 @@ fn check_update(app: &AppWindow) {
 
 async fn latest_release() -> Result<Option<(String, String)>, String> {
     let client = reqwest::Client::builder()
-        .user_agent("SeamlessDownloadManager")
+        .user_agent("Sluice")
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;

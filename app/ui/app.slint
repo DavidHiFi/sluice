@@ -2,7 +2,7 @@ import "../assets/fonts/FiraCodeNerdFont-Regular.ttf";
 import "../assets/fonts/FiraCodeNerdFont-SemiBold.ttf";
 import { AboutSlint } from "std-widgets.slint";
 import { Mocha, Glyph } from "theme.slint";
-import { Button, Card, Switch, Field, Dropdown, Bar, Chip, ScrollThumb, SettingRow, SectionTitle, MenuPanel, MenuRow, HoverEdge, PressEdge } from "widgets.slint";
+import { Button, Icon, Card, Switch, Field, Dropdown, Bar, Chip, ScrollThumb, ScrollThumbAcross, SettingRow, SectionTitle, MenuPanel, MenuRow, HoverEdge, PressEdge } from "widgets.slint";
 
 export { Mocha }
 
@@ -132,6 +132,8 @@ export global Ui {
     in property <bool> any-running-selected;
     in property <bool> any-paused-selected;
     in property <bool> selected-finished;
+    in property <bool> selected-movable;
+    in property <bool> selected-live;
     in property <string> total-speed;
     in property <string> running-text;
     in property <bool> api-up;
@@ -245,6 +247,7 @@ export global Prefs {
     in-out property <string> torrent-meta-secs;
     in-out property <bool> torrent-remove-done;
     in-out property <string> torrent-webhook;
+    in-out property <string> torrent-extra-trackers;
     in-out property <bool> feeds-on;
     in-out property <string> feeds-minutes;
     in-out property <bool> search-hide-adult;
@@ -382,6 +385,16 @@ export struct PluginRow {
     url: string,
     kind: string,
     enabled: bool,
+    // What the last search got from it. Tone as in SiteRow, -1 when it has not run yet.
+    tone: int,
+    last: string,
+}
+
+// One site in the running or last search. Tone: 0 waiting, 1 answered, 2 nothing found, 3 failed.
+export struct SiteRow {
+    name: string,
+    about: string,
+    tone: int,
 }
 
 export global TorrentBox {
@@ -400,6 +413,8 @@ export global TorrentBox {
     in property <string> note;
     in property <string> status-summary;
     in property <string> result-count;
+    in property <[SiteRow]> sites;
+    in-out property <bool> sites-open;
     callback query-edited();
     callback search();
     callback stop();
@@ -488,7 +503,62 @@ export global Limit {
     in-out property <bool> on;
     in-out property <string> kb;
     in property <string> error;
+    // Torrents only: the upload side.
+    in property <bool> torrent;
+    in-out property <bool> up-on;
+    in-out property <string> up-kb;
     callback save();
+}
+
+// The trackers one torrent asks for peers.
+export global TrackBox {
+    in-out property <bool> open;
+    in property <string> title;
+    in property <[string]> list;
+    in-out property <string> new;
+    in property <string> error;
+    callback add();
+    callback drop(int);
+}
+
+// Moves one download's files to another folder, or gives them another name.
+export global MoveBox {
+    in-out property <bool> open;
+    in property <string> title;
+    in-out property <string> folder;
+    in-out property <string> name;
+    in property <string> error;
+    in property <bool> busy;
+    callback browse();
+    callback save();
+}
+
+export global CatBox {
+    in-out property <bool> open;
+    in property <string> title;
+    in property <[string]> names;
+    in property <int> current: -1;
+    callback pick(int);
+}
+
+// Column choices and widths for both lists, kept between runs. Main list positions:
+// 0 name, 1 size, 2 status, 3 seeds, 4 peers, 5 down, 6 up, 7 time left, 8 ratio, 9 added, 10 category, 11 finished, 12 save path.
+export global Cols {
+    in-out property <bool> picked: false;
+    in-out property <[bool]> on: [true, true, true, true, true, true, true, true, true, true, false, false, false];
+    in-out property <[length]> w: [0px, 96px, 132px, 58px, 58px, 92px, 92px, 86px, 58px, 108px, 110px, 108px, 140px];
+    in-out property <length> found-size: 84px;
+    in-out property <length> found-seeds: 58px;
+    in-out property <length> found-peers: 54px;
+    in-out property <length> found-site: 120px;
+    in-out property <length> found-date: 90px;
+    in-out property <bool> found-show-size: true;
+    in-out property <bool> found-show-seeds: true;
+    in-out property <bool> found-show-peers: true;
+    in-out property <bool> found-show-site: false;
+    in-out property <bool> found-show-date: false;
+    callback changed();
+    callback reset();
 }
 
 component NavItem inherits Rectangle {
@@ -521,14 +591,13 @@ component NavItem inherits Rectangle {
         padding-left: root.compact ? 0px : 10px;
         padding-right: root.compact ? 0px : 10px;
         spacing: 10px;
-        Text {
-            text: root.entry.icon;
-            width: 16px;
+        Icon {
+            glyph: root.entry.icon;
+            min-width: 16px;
+            max-width: root.compact ? 200px : 16px;
             horizontal-stretch: root.compact ? 1 : 0;
-            color: root.current ? Mocha.blue : Mocha.subtext0;
-            font-size: 13px;
-            vertical-alignment: center;
-            horizontal-alignment: center;
+            size: 13px;
+            tint: root.current ? Mocha.blue : Mocha.subtext0;
         }
         if !root.compact: Text {
             text: root.entry.label;
@@ -633,14 +702,11 @@ component Sidebar inherits Rectangle {
                     border-color: transparent;
                     HoverEdge { border-radius: parent.border-radius; lit: tb.has-hover && !tb.pressed; }
                     PressEdge { border-radius: parent.border-radius; lit: tb.pressed; }
-                    Text {
+                    Icon {
                         width: 20px;
                         height: 30px;
-                        text: root.collapsed ? Glyph.chevron-right : Glyph.chevron-left;
-                        color: Mocha.subtext1;
-                        font-size: 13px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                        glyph: root.collapsed ? Glyph.chevron-right : Glyph.chevron-left;
+                        size: 13px;
                     }
                     tb := TouchArea {
                         mouse-cursor: pointer;
@@ -774,6 +840,37 @@ component SortHead inherits TouchArea {
     }
 }
 
+// A main-list divider that resizes the column on its right. Double-click puts its width back.
+component HeadGrip inherits Rectangle {
+    in property <int> column;
+    in property <length> reset-to;
+    width: 1px;
+    vertical-stretch: 1;
+    background: (g.has-hover || g.pressed) ? Mocha.overlay1.with-alpha(0.9) : Mocha.surface0.with-alpha(0.55);
+    property <length> start-w;
+    property <length> press-at;
+    g := TouchArea {
+        x: -4px;
+        width: 9px;
+        height: parent.height;
+        mouse-cursor: col-resize;
+        double-clicked => { Cols.w[root.column] = root.reset-to; Cols.changed(); }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.start-w = Cols.w[root.column];
+                root.press-at = self.absolute-position.x + self.mouse-x;
+            }
+            if e.kind == PointerEventKind.up { Cols.changed(); }
+        }
+        moved => {
+            if self.pressed {
+                // The grip sits on the column's left edge, so dragging left makes the column wider.
+                Cols.w[root.column] = clamp(root.start-w - (self.absolute-position.x + self.mouse-x - root.press-at), 48px, 420px);
+            }
+        }
+    }
+}
+
 component ListHeader inherits Rectangle {
     in property <bool> show-size;
     in property <bool> show-down;
@@ -797,30 +894,30 @@ component ListHeader inherits Rectangle {
         padding-right: 32px;
         spacing: 12px;
         SortHead { label: "Name"; column: 0; horizontal-stretch: 1; min-width: 140px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
-        if root.show-size: ColumnLine { }
-        if root.show-size: SortHead { label: "Size"; column: 1; end: true; width: 96px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
-        ColumnLine { }
-        SortHead { label: "Status"; column: 2; width: 132px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
-        if root.show-seeds: ColumnLine { }
-        if root.show-seeds: SortHead { label: "Seeds"; column: 3; end: true; width: 52px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
-        if root.show-peers: ColumnLine { }
-        if root.show-peers: SortHead { label: "Peers"; column: 4; end: true; width: 52px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
-        if root.show-down: ColumnLine { }
-        if root.show-down: SortHead { label: root.torrent ? "Down" : "Speed"; column: 5; end: true; width: 92px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
-        if root.show-up: ColumnLine { }
-        if root.show-up: SortHead { label: "Up"; column: 6; end: true; width: 92px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
-        if root.show-eta: ColumnLine { }
-        if root.show-eta: SortHead { label: "Time left"; column: 7; end: true; width: 82px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
-        if root.show-ratio: ColumnLine { }
-        if root.show-ratio: SortHead { label: "Ratio"; column: 8; end: true; width: 52px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
-        if root.show-category: ColumnLine { }
-        if root.show-category: SortHead { label: "Category"; column: 10; end: true; width: 110px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
-        if root.show-added: ColumnLine { }
-        if root.show-added: SortHead { label: "Added"; column: 9; end: true; width: 108px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
-        if root.show-finished: ColumnLine { }
-        if root.show-finished: SortHead { label: "Finished"; column: 11; end: true; width: 108px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
-        if root.show-path: ColumnLine { }
-        if root.show-path: SortHead { label: "Save path"; column: 12; end: true; width: 140px; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-size: HeadGrip { column: 1; reset-to: 96px; }
+        if root.show-size: SortHead { label: "Size"; column: 1; end: true; width: Cols.w[1]; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        HeadGrip { column: 2; reset-to: 132px; }
+        SortHead { label: "Status"; column: 2; width: Cols.w[2]; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-seeds: HeadGrip { column: 3; reset-to: 58px; }
+        if root.show-seeds: SortHead { label: "Seeds"; column: 3; end: true; width: Cols.w[3]; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-peers: HeadGrip { column: 4; reset-to: 58px; }
+        if root.show-peers: SortHead { label: "Peers"; column: 4; end: true; width: Cols.w[4]; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-down: HeadGrip { column: 5; reset-to: 92px; }
+        if root.show-down: SortHead { label: root.torrent ? "Down" : "Speed"; column: 5; end: true; width: Cols.w[5]; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-up: HeadGrip { column: 6; reset-to: 92px; }
+        if root.show-up: SortHead { label: "Up"; column: 6; end: true; width: Cols.w[6]; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-eta: HeadGrip { column: 7; reset-to: 86px; }
+        if root.show-eta: SortHead { label: "Time left"; column: 7; end: true; width: Cols.w[7]; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-ratio: HeadGrip { column: 8; reset-to: 58px; }
+        if root.show-ratio: SortHead { label: "Ratio"; column: 8; end: true; width: Cols.w[8]; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-category: HeadGrip { column: 10; reset-to: 110px; }
+        if root.show-category: SortHead { label: "Category"; column: 10; end: true; width: Cols.w[10]; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-added: HeadGrip { column: 9; reset-to: 108px; }
+        if root.show-added: SortHead { label: "Added"; column: 9; end: true; width: Cols.w[9]; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-finished: HeadGrip { column: 11; reset-to: 108px; }
+        if root.show-finished: SortHead { label: "Finished"; column: 11; end: true; width: Cols.w[11]; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
+        if root.show-path: HeadGrip { column: 12; reset-to: 140px; }
+        if root.show-path: SortHead { label: "Save path"; column: 12; end: true; width: Cols.w[12]; sort(c) => { root.sort(c); } menu(x, y) => { root.heading-menu(x, y); } }
     }
 }
 
@@ -866,13 +963,11 @@ component DownloadRow inherits Rectangle {
         padding-left: 12px;
         padding-right: 12px;
         spacing: 12px;
-        Text {
-            text: root.item.icon;
+        Icon {
+            glyph: root.item.icon;
             width: 18px;
-            color: root.item.finished ? Mocha.subtext0 : Mocha.blue;
-            font-size: Mocha.fs-row;
-            vertical-alignment: center;
-            horizontal-alignment: center;
+            size: Mocha.fs-row;
+            tint: root.item.finished ? Mocha.subtext0 : Mocha.blue;
         }
         VerticalLayout {
             horizontal-stretch: 1;
@@ -897,36 +992,36 @@ component DownloadRow inherits Rectangle {
             }
         }
         if root.show-size: ColumnLine { }
-        if root.show-size: Text { text: root.item.size; width: 96px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+        if root.show-size: Text { text: root.item.size; width: Cols.w[1]; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
         ColumnLine { }
         Text {
             text: root.item.status;
-            width: 132px;
+            width: Cols.w[2];
             color: root.tone-color;
             font-size: Mocha.fs-small;
             vertical-alignment: center;
             overflow: elide;
         }
         if root.show-seeds: ColumnLine { }
-        if root.show-seeds: Text { text: root.item.seeds; width: 52px; color: Mocha.green; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-seeds: Text { text: root.item.seeds; width: Cols.w[3]; color: Mocha.green; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
         if root.show-peers: ColumnLine { }
-        if root.show-peers: Text { text: root.item.peers; width: 52px; color: Mocha.peach; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-peers: Text { text: root.item.peers; width: Cols.w[4]; color: Mocha.peach; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
         if root.show-down: ColumnLine { }
-        if root.show-down: Text { text: root.item.speed; width: 92px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-down: Text { text: root.item.speed; width: Cols.w[5]; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
         if root.show-up: ColumnLine { }
-        if root.show-up: Text { text: root.item.up; width: 92px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-up: Text { text: root.item.up; width: Cols.w[6]; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
         if root.show-eta: ColumnLine { }
-        if root.show-eta: Text { text: root.item.eta; width: 82px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-eta: Text { text: root.item.eta; width: Cols.w[7]; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
         if root.show-ratio: ColumnLine { }
-        if root.show-ratio: Text { text: root.item.ratio; width: 52px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
+        if root.show-ratio: Text { text: root.item.ratio; width: Cols.w[8]; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; }
         if root.show-category: ColumnLine { }
-        if root.show-category: Text { text: root.item.category; width: 110px; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+        if root.show-category: Text { text: root.item.category; width: Cols.w[10]; color: Mocha.subtext1; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
         if root.show-added: ColumnLine { }
-        if root.show-added: Text { text: root.item.added; width: 108px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+        if root.show-added: Text { text: root.item.added; width: Cols.w[9]; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
         if root.show-finished: ColumnLine { }
-        if root.show-finished: Text { text: root.item.finished-on; width: 108px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+        if root.show-finished: Text { text: root.item.finished-on; width: Cols.w[11]; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
         if root.show-path: ColumnLine { }
-        if root.show-path: Text { text: root.item.folder; width: 140px; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
+        if root.show-path: Text { text: root.item.folder; width: Cols.w[12]; color: Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; horizontal-alignment: right; overflow: elide; }
     }
 
     ta := TouchArea {
@@ -954,7 +1049,7 @@ component Toolbar inherits Rectangle {
     HorizontalLayout {
         padding: 9px;
         padding-left: 11px;
-        spacing: 8px;
+        spacing: root.narrow ? 4px : 8px;
         if !Ui.torrent-mode: Button {
             text: "Add link";
             icon: Glyph.plus;
@@ -1025,7 +1120,8 @@ component Toolbar inherits Rectangle {
             tip: "Pause all";
             clicked => { Ui.action("pause-all"); }
         }
-        if Ui.torrent-mode: Button {
+        // The narrow window drops this one: the row menu has it too.
+        if Ui.torrent-mode && !root.narrow: Button {
             text: "Open folder";
             icon: Glyph.folder-open;
             compact: true;
@@ -1056,20 +1152,31 @@ component Toolbar inherits Rectangle {
 }
 
 component RowMenu inherits PopupWindow {
+    // A window too short for the whole menu scrolls it.
+    in property <length> room: 700px;
     width: 230px;
+    height: min(self.room, all.preferred-height);
     MenuPanel {
-        VerticalLayout {
+      Flickable {
+        content-height: all.preferred-height;
+        all := VerticalLayout {
             padding: 5px;
             spacing: 2px;
             MenuRow { text: "Open"; icon: Glyph.file; enabled: Ui.selected-finished; clicked => { Ui.action("open"); } }
             MenuRow { text: "Show in folder"; icon: Glyph.folder-open; clicked => { Ui.action("folder"); } }
-            MenuRow { text: "Check file"; icon: Glyph.shield; enabled: Ui.selected-finished && Ui.selected-count == 1; clicked => { Ui.action("check-file"); } }
+            if !Ui.torrent-mode: MenuRow { text: "Check file"; icon: Glyph.shield; enabled: Ui.selected-finished && Ui.selected-count == 1; clicked => { Ui.action("check-file"); } }
+            MenuRow { text: "Move or rename"; icon: Glyph.edit; enabled: Ui.selected-count == 1 && Ui.selected-movable; clicked => { Ui.action("move"); } }
+            MenuRow { text: "Category"; icon: Glyph.list; clicked => { Ui.action("category"); } }
             Rectangle { height: 1px; background: Mocha.surface0; }
             MenuRow { text: "Resume"; icon: Glyph.play; enabled: Ui.any-paused-selected; clicked => { Ui.action("resume"); } }
             MenuRow { text: "Pause"; icon: Glyph.pause; enabled: Ui.any-running-selected; clicked => { Ui.action("pause"); } }
             MenuRow { text: Ui.torrent-mode ? "Copy magnet link" : "Copy link"; icon: Ui.torrent-mode ? Glyph.magnet : Glyph.link; clicked => { Ui.action("copy-link"); } }
             if Ui.torrent-mode: MenuRow { text: "Copy info hash"; icon: Glyph.key; enabled: Detail.has && Detail.hash != ""; clicked => { Ui.action("copy-hash"); } }
-            MenuRow { text: "Speed limit"; icon: Glyph.gauge; enabled: Ui.selected-count == 1 && !Ui.selected-finished; clicked => { Ui.action("speed-limit"); } }
+            MenuRow { text: "Speed limit"; icon: Glyph.gauge; enabled: Ui.selected-count == 1 && (Ui.torrent-mode || !Ui.selected-finished); clicked => { Ui.action("speed-limit"); } }
+            if Ui.torrent-mode: Rectangle { height: 1px; background: Mocha.surface0; }
+            if Ui.torrent-mode: MenuRow { text: "Check files again"; icon: Glyph.shield; clicked => { Ui.action("recheck"); } }
+            if Ui.torrent-mode: MenuRow { text: "Ask trackers now"; icon: Glyph.refresh; enabled: Ui.selected-live; clicked => { Ui.action("reannounce"); } }
+            if Ui.torrent-mode: MenuRow { text: "Trackers"; icon: Glyph.globe; enabled: Ui.selected-count == 1; clicked => { Ui.action("trackers"); } }
             if Ui.filter-is-queue: MenuRow { text: "Move up in queue"; icon: Glyph.up; clicked => { Ui.action("queue-up"); } }
             if Ui.filter-is-queue: MenuRow { text: "Move down in queue"; icon: Glyph.down; clicked => { Ui.action("queue-down"); } }
             Rectangle { height: 1px; background: Mocha.surface0; }
@@ -1078,6 +1185,7 @@ component RowMenu inherits PopupWindow {
             Rectangle { height: 1px; background: Mocha.surface0; }
             MenuRow { text: "Remove"; icon: Glyph.trash; danger: true; clicked => { Ui.action("remove"); } }
         }
+      }
     }
 }
 
@@ -1210,13 +1318,23 @@ component DetailPane inherits Rectangle {
             padding-right: 8px;
             padding-bottom: 6px;
             spacing: 6px;
-            alignment: start;
-            for t[i] in root.tabs: DetailTabChip {
-                text: t;
-                current: Detail.tab == i;
-                picked => { Detail.tab = i; }
+            // Slides sideways when the window is too narrow for every tab.
+            Flickable {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                content-width: max(self.width, chips.preferred-width);
+                content-height: self.height;
+                chips := HorizontalLayout {
+                    x: 0;
+                    width: self.preferred-width;
+                    spacing: 6px;
+                    for t[i] in root.tabs: DetailTabChip {
+                        text: t;
+                        current: Detail.tab == i;
+                        picked => { Detail.tab = i; }
+                    }
+                }
             }
-            Rectangle { horizontal-stretch: 1; }
             Button {
                 text: "";
                 icon: Glyph.close;
@@ -1283,7 +1401,7 @@ component DetailPane inherits Rectangle {
                             padding-left: 10px;
                             padding-right: 22px;
                             spacing: 8px;
-                            Text { text: Glyph.globe; width: 16px; color: Mocha.blue; font-size: Mocha.fs-small; vertical-alignment: center; }
+                            Icon { glyph: Glyph.globe; width: 16px; size: Mocha.fs-small; tint: Mocha.blue; }
                             Text { text: t; horizontal-stretch: 1; color: tta.has-hover ? Mocha.blue : Mocha.text; font-size: Mocha.fs-small; vertical-alignment: center; overflow: elide; }
                         }
                         tta := TouchArea { mouse-cursor: pointer; clicked => { Detail.copy(t); } }
@@ -1351,7 +1469,7 @@ component DetailPane inherits Rectangle {
                             padding-left: 10px;
                             padding-right: 22px;
                             spacing: 8px;
-                            Text { text: Glyph.link; width: 16px; color: Mocha.blue; font-size: Mocha.fs-small; vertical-alignment: center; }
+                            Icon { glyph: Glyph.link; width: 16px; size: Mocha.fs-small; tint: Mocha.blue; }
                             Text { text: t; horizontal-stretch: 1; color: wta.has-hover ? Mocha.blue : Mocha.text; font-size: Mocha.fs-small; vertical-alignment: center; overflow: elide; }
                         }
                         wta := TouchArea { mouse-cursor: pointer; clicked => { Detail.copy(t); } }
@@ -1416,70 +1534,69 @@ component DetailPane inherits Rectangle {
 }
 
 component ListPage inherits Rectangle {
-    in property <bool> show-size;
-    in property <bool> show-speed;
-    in property <bool> show-eta;
-    in property <bool> show-added;
-    // The window's width, from outside: reading this page's own width here would loop the layout.
-    in property <length> window-width: 1120px;
+    // The width left beside the sidebar, from outside: reading this page's own width here would loop the layout.
+    in property <length> room-across: 884px;
+    // Default columns come in one at a time, only once the list has room for each at its starting width.
+    property <length> fit: root.room-across - 50px;
+    property <bool> auto-size: root.fit >= 408px;
+    property <bool> auto-down: root.fit >= 525px;
+    property <bool> auto-eta: root.fit >= 636px;
+    property <bool> auto-added: root.fit >= 769px;
+    property <bool> auto-seeds: root.fit >= 852px;
+    property <bool> auto-peers: root.fit >= 935px;
+    property <bool> auto-up: root.fit >= 1052px;
+    property <bool> auto-ratio: root.fit >= 1135px;
     property <length> menu-x;
     property <length> menu-y;
     property <length> col-x;
     property <length> col-y;
     // Until a heading menu is used, columns follow the window width. After that, the ticks win.
-    property <bool> cols-picked: false;
-    property <bool> pick-size: true;
-    property <bool> pick-seeds: true;
-    property <bool> pick-peers: true;
-    property <bool> pick-down: true;
-    property <bool> pick-up: true;
-    property <bool> pick-eta: true;
-    property <bool> pick-ratio: true;
-    property <bool> pick-added: true;
-    property <bool> pick-category: false;
-    property <bool> pick-finished: false;
-    property <bool> pick-path: false;
-    property <bool> on-size: cols-picked ? pick-size : show-size;
-    // The torrent-only columns need real room, or the name column is squeezed to nothing.
-    property <bool> on-seeds: Ui.torrent-mode && (cols-picked ? pick-seeds : show-speed && root.window-width >= 1000px);
-    property <bool> on-peers: Ui.torrent-mode && (cols-picked ? pick-peers : show-speed && root.window-width >= 1000px);
-    property <bool> on-down: cols-picked ? pick-down : show-speed;
-    property <bool> on-up: Ui.torrent-mode && (cols-picked ? pick-up : show-speed && root.window-width >= 1100px);
-    property <bool> on-eta: cols-picked ? pick-eta : show-eta;
-    property <bool> on-ratio: Ui.torrent-mode && (cols-picked ? pick-ratio : show-eta && root.window-width >= 1160px);
-    property <bool> on-added: cols-picked ? pick-added : show-added;
-    property <bool> on-category: Ui.torrent-mode && cols-picked && pick-category;
-    property <bool> on-finished: Ui.torrent-mode && cols-picked && pick-finished;
-    property <bool> on-path: Ui.torrent-mode && cols-picked && pick-path;
+    property <bool> on-size: Cols.picked ? Cols.on[1] : auto-size;
+    property <bool> on-seeds: Ui.torrent-mode && (Cols.picked ? Cols.on[3] : auto-seeds);
+    property <bool> on-peers: Ui.torrent-mode && (Cols.picked ? Cols.on[4] : auto-peers);
+    property <bool> on-down: Cols.picked ? Cols.on[5] : auto-down;
+    property <bool> on-up: Ui.torrent-mode && (Cols.picked ? Cols.on[6] : auto-up);
+    property <bool> on-eta: Cols.picked ? Cols.on[7] : auto-eta;
+    property <bool> on-ratio: Ui.torrent-mode && (Cols.picked ? Cols.on[8] : auto-ratio);
+    property <bool> on-added: Cols.picked ? Cols.on[9] : auto-added;
+    property <bool> on-category: Ui.torrent-mode && Cols.picked && Cols.on[10];
+    property <bool> on-finished: Ui.torrent-mode && Cols.picked && Cols.on[11];
+    property <bool> on-path: Ui.torrent-mode && Cols.picked && Cols.on[12];
 
     function take-columns() {
-        if !root.cols-picked {
-            root.pick-size = root.show-size;
-            root.pick-seeds = root.show-speed;
-            root.pick-peers = root.show-speed;
-            root.pick-down = root.show-speed;
-            root.pick-up = root.show-speed;
-            root.pick-eta = root.show-eta;
-            root.pick-ratio = root.show-eta;
-            root.pick-added = root.show-added;
-            root.cols-picked = true;
+        if !Cols.picked {
+            Cols.on[1] = root.auto-size;
+            Cols.on[3] = root.auto-seeds;
+            Cols.on[4] = root.auto-peers;
+            Cols.on[5] = root.auto-down;
+            Cols.on[6] = root.auto-up;
+            Cols.on[7] = root.auto-eta;
+            Cols.on[8] = root.auto-ratio;
+            Cols.on[9] = root.auto-added;
+            Cols.picked = true;
         }
     }
     function pick(which: int) {
         root.take-columns();
-        if (which == 1) { root.pick-size = !root.pick-size; }
-        else if (which == 3) { root.pick-seeds = !root.pick-seeds; }
-        else if (which == 4) { root.pick-peers = !root.pick-peers; }
-        else if (which == 5) { root.pick-down = !root.pick-down; }
-        else if (which == 6) { root.pick-up = !root.pick-up; }
-        else if (which == 7) { root.pick-eta = !root.pick-eta; }
-        else if (which == 8) { root.pick-ratio = !root.pick-ratio; }
-        else if (which == 9) { root.pick-added = !root.pick-added; }
-        else if (which == 10) { root.pick-category = !root.pick-category; }
-        else if (which == 11) { root.pick-finished = !root.pick-finished; }
-        else if (which == 12) { root.pick-path = !root.pick-path; }
+        if (which == 1) { Cols.on[1] = !Cols.on[1]; }
+        else if (which == 3) { Cols.on[3] = !Cols.on[3]; }
+        else if (which == 4) { Cols.on[4] = !Cols.on[4]; }
+        else if (which == 5) { Cols.on[5] = !Cols.on[5]; }
+        else if (which == 6) { Cols.on[6] = !Cols.on[6]; }
+        else if (which == 7) { Cols.on[7] = !Cols.on[7]; }
+        else if (which == 8) { Cols.on[8] = !Cols.on[8]; }
+        else if (which == 9) { Cols.on[9] = !Cols.on[9]; }
+        else if (which == 10) { Cols.on[10] = !Cols.on[10]; }
+        else if (which == 11) { Cols.on[11] = !Cols.on[11]; }
+        else if (which == 12) { Cols.on[12] = !Cols.on[12]; }
+        Cols.changed();
         colmenu.close();
     }
+
+    // Room the ticked columns need. Past the window's width the list scrolls sideways.
+    pure function room(shown: bool, column: int) -> length { shown ? Cols.w[column] + 25px : 0px }
+    property <length> need: (Cols.picked ? 222px : 130px) + room(on-size, 1) + room(true, 2) + room(on-seeds, 3) + room(on-peers, 4) + room(on-down, 5) + room(on-up, 6) + room(on-eta, 7)
+        + room(on-ratio, 8) + room(on-added, 9) + room(on-category, 10) + room(on-finished, 11) + room(on-path, 12);
 
     background: Mocha.card;
     border-radius: Mocha.r-card;
@@ -1538,7 +1655,12 @@ component ListPage inherits Rectangle {
 
     VerticalLayout {
         padding: 4px;
-        ListHeader {
+        Rectangle {
+          height: 30px;
+          clip: true;
+          ListHeader {
+            x: flick.content-x;
+            width: max(parent.width, root.need);
             show-size: root.on-size;
             show-down: root.on-down;
             show-eta: root.on-eta;
@@ -1561,9 +1683,10 @@ component ListPage inherits Rectangle {
             }
             heading-menu(ax, ay) => {
                 root.col-x = clamp(ax - root.absolute-position.x, 8px, max(8px, root.width - 220px));
-                root.col-y = clamp(ay - root.absolute-position.y, 8px, max(8px, root.height - 360px));
+                root.col-y = clamp(ay - root.absolute-position.y, 8px, max(8px, root.height - 440px));
                 colmenu.show();
             }
+          }
         }
         Rectangle { height: 1px; background: Mocha.surface0.with-alpha(0.8); }
         Rectangle {
@@ -1573,6 +1696,9 @@ component ListPage inherits Rectangle {
                 width: parent.width - 18px;
                 height: parent.height;
                 content-height: Ui.rows.length * 50px + 12px;
+                content-width: max(self.width, root.need - 18px);
+                property <length> least-x: min(0px, self.width - self.content-width);
+                changed least-x => { if self.content-x < self.least-x { self.content-x = self.least-x; } }
                 // Only the rows on screen exist; building every row froze the window on long lists.
                 property <int> row-count: min(Ui.rows.length, ceil(self.height / 50px) + 2);
                 property <int> first-row: clamp(floor((-self.content-y - 6px) / 50px), 0, max(0, Ui.rows.length - self.row-count));
@@ -1583,7 +1709,7 @@ component ListPage inherits Rectangle {
                     property <int> i: flick.first-row + n;
                     x: 6px;
                     y: 6px + self.i * 50px;
-                    width: flick.width - 6px;
+                    width: flick.content-width - 6px;
                     item: Ui.rows[self.i];
                     index: self.i;
                     show-size: root.on-size;
@@ -1615,11 +1741,19 @@ component ListPage inherits Rectangle {
                 viewport-height: flick.content-height;
                 visible-height: flick.height;
             }
+            ScrollThumbAcross {
+                x: 6px;
+                y: parent.height - self.height - 2px;
+                width: parent.width - 24px;
+                viewport-x <=> flick.content-x;
+                viewport-width: flick.content-width;
+                visible-width: flick.width;
+            }
             if Ui.rows.length == 0: VerticalLayout {
                 alignment: center;
                 spacing: 8px;
                 padding: 24px;
-                Text { text: Glyph.download; font-size: 30px; color: Mocha.surface2; horizontal-alignment: center; }
+                Icon { glyph: Glyph.download; size: 30px; height: 40px; tint: Mocha.surface2; }
                 Text { text: Ui.empty-title; font-size: Mocha.fs-title; color: Mocha.text; horizontal-alignment: center; wrap: word-wrap; }
                 Text { text: Ui.empty-hint; font-size: Mocha.fs-body; color: Mocha.subtext0; horizontal-alignment: center; wrap: word-wrap; }
             }
@@ -1631,7 +1765,8 @@ component ListPage inherits Rectangle {
 
     menu := RowMenu {
         x: min(root.menu-x, root.width - 236px);
-        y: min(root.menu-y, max(0px, root.height - 420px));
+        room: root.height - 8px;
+        y: clamp(root.menu-y, 0px, max(0px, root.height - self.height - 4px));
     }
 
     colmenu := PopupWindow {
@@ -1658,10 +1793,7 @@ component ListPage inherits Rectangle {
                     text: "Reset columns";
                     icon: Glyph.refresh;
                     clicked => {
-                        root.cols-picked = false;
-                        root.pick-category = false;
-                        root.pick-finished = false;
-                        root.pick-path = false;
+                        Cols.reset();
                         colmenu.close();
                     }
                 }
@@ -1734,8 +1866,8 @@ component SettingsPage inherits Rectangle {
 
             HorizontalLayout {
                 spacing: 8px;
-                Button { text: ""; icon: Glyph.up; compact: true; enabled: Ui.can-back; tip: "Back"; clicked => { Ui.go-back(); } }
-                Button { text: ""; icon: Glyph.down; compact: true; enabled: Ui.can-forward; tip: "Forward"; clicked => { Ui.go-forward(); } }
+                Button { text: ""; icon: Glyph.chevron-left; compact: true; enabled: Ui.can-back; tip: "Back"; clicked => { Ui.go-back(); } }
+                Button { text: ""; icon: Glyph.chevron-right; compact: true; enabled: Ui.can-forward; tip: "Forward"; clicked => { Ui.go-forward(); } }
                 Text { text: "Settings"; font-size: Mocha.fs-title; color: Mocha.text; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
                 Button { text: "Open data folder"; icon: Glyph.folder-open; clicked => { Ui.open-data-folder(); } }
                 Button { text: "Reset defaults"; icon: Glyph.refresh; clicked => { Prefs.reset-all-defaults(); } }
@@ -1866,6 +1998,11 @@ component SettingsPage inherits Rectangle {
                             title: "Discord message for new torrents";
                             hint: "Paste a Discord webhook address, or leave empty for none.";
                             Field { text <=> Prefs.torrent-webhook; secret: true; max-width: 240px; edited => { Prefs.changed(); } }
+                        }
+                        SettingRow {
+                            title: "Extra trackers for new torrents";
+                            hint: "Added to every torrent you add. Put a space between addresses. Private torrents never get them.";
+                            Field { text <=> Prefs.torrent-extra-trackers; placeholder: "udp://…"; max-width: 240px; edited => { Prefs.changed(); } }
                         }
                     }
                 }
@@ -2441,8 +2578,9 @@ component ColGrip inherits Rectangle {
         width: 9px;
         height: parent.height;
         mouse-cursor: col-resize;
-        double-clicked => { root.target = root.reset-to; }
+        double-clicked => { root.target = root.reset-to; Cols.changed(); }
         pointer-event(e) => {
+            if e.kind == PointerEventKind.up { Cols.changed(); }
             if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
                 root.start-w = root.target;
                 root.press-at = self.absolute-position.x + self.mouse-x;
@@ -2473,16 +2611,21 @@ component TorrentsPage inherits Rectangle {
     property <[string]> kinds-bottom: ["Music", "Anime", "Books", "Pictures"];
 
     // Results columns: the header and every row share these, so they cannot drift apart.
-    property <length> col-size: 84px;
-    property <length> col-seeds: 58px;
-    property <length> col-peers: 54px;
-    property <length> col-site: 120px;
-    property <length> col-date: 90px;
-    property <bool> show-size: true;
-    property <bool> show-seeds: true;
-    property <bool> show-peers: true;
-    property <bool> show-site: false;
-    property <bool> show-date: false;
+    property <length> col-size <=> Cols.found-size;
+    property <length> col-seeds <=> Cols.found-seeds;
+    property <length> col-peers <=> Cols.found-peers;
+    property <length> col-site <=> Cols.found-site;
+    property <length> col-date <=> Cols.found-date;
+    property <bool> show-size <=> Cols.found-show-size;
+    changed show-size => { Cols.changed(); }
+    property <bool> show-seeds <=> Cols.found-show-seeds;
+    changed show-seeds => { Cols.changed(); }
+    property <bool> show-peers <=> Cols.found-show-peers;
+    changed show-peers => { Cols.changed(); }
+    property <bool> show-site <=> Cols.found-show-site;
+    changed show-site => { Cols.changed(); }
+    property <bool> show-date <=> Cols.found-show-date;
+    changed show-date => { Cols.changed(); }
 
     property <length> menu-x: 240px;
     property <length> menu-y: 70px;
@@ -2513,7 +2656,7 @@ component TorrentsPage inherits Rectangle {
             padding: 12px;
             padding-bottom: 6px;
             spacing: 8px;
-            Button { text: ""; icon: Glyph.up; compact: true; enabled: Ui.can-back; tip: "Back"; clicked => { Ui.go-back(); } }
+            Button { text: ""; icon: Glyph.chevron-left; compact: true; enabled: Ui.can-back; tip: "Back"; clicked => { Ui.go-back(); } }
             Field {
                 icon: Glyph.search;
                 placeholder: "Search all enabled plugins...";
@@ -2562,6 +2705,9 @@ component TorrentsPage inherits Rectangle {
             }
         }
         HorizontalLayout {
+            // Without this the empty results area shares its height and the boxes grow huge.
+            vertical-stretch: 0;
+            height: 42px;
             padding-left: 12px;
             padding-right: 12px;
             padding-bottom: 8px;
@@ -2576,10 +2722,12 @@ component TorrentsPage inherits Rectangle {
             Field {
                 placeholder: "Min seeds";
                 text <=> TorrentBox.min-seeds;
-                max-width: 100px;
+                min-width: 112px;
+                max-width: 112px;
                 horizontal-stretch: 0;
                 edited => { TorrentBox.filter-changed(); }
             }
+            if TorrentBox.sites.length > 0: Button { text: "Sites"; icon: Glyph.globe; compact: root.width < 900px; tip: "What each site answered"; clicked => { TorrentBox.sites-open = true; } }
             if TorrentBox.result-count != "": Text {
                 text: TorrentBox.result-count;
                 color: Mocha.subtext1;
@@ -2731,7 +2879,7 @@ component TorrentsPage inherits Rectangle {
                 alignment: center;
                 spacing: 10px;
                 padding: 24px;
-                Text { text: Glyph.magnet; font-size: 30px; color: Mocha.surface2; horizontal-alignment: center; }
+                Icon { glyph: Glyph.magnet; size: 30px; height: 40px; tint: Mocha.surface2; }
                 Text { text: "Search across every plugin"; font-size: Mocha.fs-title; color: Mocha.text; horizontal-alignment: center; }
                 Text { text: "Searches every plugin and indexer you have on. Double-click any result or press Get to start downloading."; font-size: Mocha.fs-body; color: Mocha.subtext0; horizontal-alignment: center; wrap: word-wrap; }
                 HorizontalLayout {
@@ -2784,7 +2932,7 @@ component AboutPage inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             spacing: 4px;
-                            Text { text: "Seamless Download Manager"; font-size: Mocha.fs-title; font-weight: 600; color: Mocha.text; }
+                            Text { text: "Sluice"; font-size: Mocha.fs-title; font-weight: 600; color: Mocha.text; }
                             Text { text: "Version " + Ui.version; font-size: Mocha.fs-body; color: Mocha.subtext0; }
                         }
                     }
@@ -2797,7 +2945,7 @@ component AboutPage inherits Rectangle {
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: start;
-                        Button { text: "Project page"; icon: Glyph.link; clicked => { Ui.open-url("https://github.com/DavidHiFi/seamless-download-manager"); } }
+                        Button { text: "Project page"; icon: Glyph.link; clicked => { Ui.open-url("https://github.com/DavidHiFi/sluice"); } }
                     }
                     Rectangle { height: 1px; background: Mocha.surface0; }
                     HorizontalLayout {
@@ -3032,6 +3180,14 @@ component LimitDialog inherits Rectangle {
                     title: "Speed limit in KB per second";
                     Field { text <=> Limit.kb; enabled: Limit.on; mono-digits: true; max-width: 110px; horizontal-stretch: 0; accepted => { Limit.save(); } }
                 }
+                if Limit.torrent: SettingRow {
+                    title: "Limit its upload";
+                    Switch { checked <=> Limit.up-on; }
+                }
+                if Limit.torrent: SettingRow {
+                    title: "Upload limit in KB per second";
+                    Field { text <=> Limit.up-kb; enabled: Limit.up-on; mono-digits: true; max-width: 110px; horizontal-stretch: 0; accepted => { Limit.save(); } }
+                }
                 if Limit.error != "": Text { text: Limit.error; color: Mocha.red; font-size: Mocha.fs-small; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: 8px;
@@ -3243,6 +3399,58 @@ component SiteDialog inherits Sheet {
     }
 }
 
+component SiteMark inherits Icon {
+    in property <int> tone;
+    width: 16px;
+    size: 13px;
+    glyph: tone == 0 ? Glyph.clock : tone == 1 ? Glyph.check : tone == 3 ? Glyph.alert : Glyph.info;
+    tint: tone == 0 ? Mocha.blue : tone == 1 ? Mocha.green : tone == 3 ? Mocha.red : Mocha.overlay1;
+}
+
+component SitesDialog inherits Sheet {
+    card-width: 620px;
+    dismiss => { TorrentBox.sites-open = false; }
+    Text { text: "Sites in this search"; font-size: Mocha.fs-title; font-weight: 600; color: Mocha.text; }
+    Text { text: TorrentBox.status-summary; color: Mocha.subtext1; font-size: Mocha.fs-small; wrap: word-wrap; }
+    Rectangle {
+        height: min(420px, max(120px, TorrentBox.sites.length * 34px + 12px));
+        background: Mocha.field;
+        border-radius: Mocha.r-box;
+        border-width: 2px;
+        border-color: Mocha.edge;
+        clip: true;
+        sflick := Flickable {
+            width: parent.width - 12px;
+            height: parent.height;
+            content-height: TorrentBox.sites.length * 34px + 12px;
+            for s[i] in TorrentBox.sites: HorizontalLayout {
+                x: 6px;
+                y: 6px + i * 34px;
+                width: sflick.width - 6px;
+                height: 34px;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 10px;
+                SiteMark { tone: s.tone; }
+                Text { text: s.name; width: 210px; color: Mocha.text; font-size: Mocha.fs-body; vertical-alignment: center; overflow: elide; }
+                Text { text: s.about; horizontal-stretch: 1; color: s.tone == 3 ? Mocha.red : Mocha.subtext0; font-size: Mocha.fs-small; vertical-alignment: center; overflow: elide; }
+            }
+        }
+        ScrollThumb {
+            x: parent.width - self.width - 2px;
+            y: 8px;
+            height: parent.height - 16px;
+            viewport-y <=> sflick.content-y;
+            viewport-height: sflick.content-height;
+            visible-height: sflick.height;
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        Button { text: "Done"; primary: true; clicked => { TorrentBox.sites-open = false; } }
+    }
+}
+
 component PluginsDialog inherits Sheet {
     card-width: 680px;
     dismiss => { PluginBox.open = false; }
@@ -3281,11 +3489,12 @@ component PluginsDialog inherits Sheet {
                     padding-left: 10px;
                     padding-right: 10px;
                     spacing: 10px;
+                    if p.tone >= 0: SiteMark { tone: p.tone; }
                     VerticalLayout {
                         horizontal-stretch: 1;
                         alignment: center;
                         Text { text: p.name + "  (" + p.version + ")"; color: Mocha.text; font-size: Mocha.fs-body; overflow: elide; }
-                        Text { text: p.url; color: Mocha.subtext0; font-size: Mocha.fs-small; overflow: elide; }
+                        Text { text: p.last != "" ? p.last : p.url; color: p.tone == 3 ? Mocha.red : Mocha.subtext0; font-size: Mocha.fs-small; overflow: elide; }
                     }
                     Switch { checked: p.enabled; toggled(on) => { PluginBox.toggle(i, on); } }
                     if p.kind == "nova3": Button { text: ""; icon: Glyph.trash; danger: true; compact: true; tip: "Remove plugin"; clicked => { PluginBox.remove(i); } }
@@ -3350,6 +3559,87 @@ component FeedList inherits Rectangle {
         viewport-y <=> flick.content-y;
         viewport-height: flick.content-height;
         visible-height: flick.height;
+    }
+}
+
+component TrackersDialog inherits Sheet {
+    card-width: 620px;
+    dismiss => { TrackBox.open = false; }
+    Text { text: "Trackers"; font-size: Mocha.fs-title; font-weight: 600; color: Mocha.text; }
+    Text { text: TrackBox.title; font-size: Mocha.fs-body; color: Mocha.subtext1; overflow: elide; }
+    FeedList {
+        count: TrackBox.list.length;
+        empty: "This torrent lists no trackers. It finds people another way.";
+        most: max(96px, root.height - 320px);
+        for t[i] in TrackBox.list: Rectangle {
+            x: 6px;
+            y: 4px + i * 46px;
+            width: parent.width - 18px;
+            height: 42px;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 10px;
+                Icon { glyph: Glyph.globe; width: 16px; tint: Mocha.blue; }
+                Text { text: t; horizontal-stretch: 1; color: Mocha.text; font-size: Mocha.fs-body; vertical-alignment: center; overflow: elide; }
+                VerticalLayout { alignment: center; Button { text: ""; icon: Glyph.trash; danger: true; compact: true; tip: "Remove tracker"; clicked => { TrackBox.drop(i); } } }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Field { text <=> TrackBox.new; placeholder: "Tracker address"; icon: Glyph.link; accepted => { TrackBox.add(); } }
+        Button { text: "Add"; icon: Glyph.plus; enabled: TrackBox.new != ""; clicked => { TrackBox.add(); } }
+    }
+    if TrackBox.error != "": Text { text: TrackBox.error; color: Mocha.red; font-size: Mocha.fs-small; wrap: word-wrap; }
+    HorizontalLayout {
+        alignment: end;
+        Button { text: "Done"; primary: true; clicked => { TrackBox.open = false; } }
+    }
+}
+
+component MoveDialog inherits Sheet {
+    card-width: 560px;
+    dismiss => { MoveBox.open = false; }
+    Text { text: "Move or rename"; font-size: Mocha.fs-title; font-weight: 600; color: Mocha.text; }
+    Text { text: MoveBox.title; font-size: Mocha.fs-body; color: Mocha.subtext1; overflow: elide; }
+    Text { text: "Name"; font-size: Mocha.fs-small; color: Mocha.subtext0; }
+    Field { text <=> MoveBox.name; enabled: !MoveBox.busy; accepted => { MoveBox.save(); } }
+    Text { text: "Folder"; font-size: Mocha.fs-small; color: Mocha.subtext0; }
+    HorizontalLayout {
+        spacing: 8px;
+        Field { text <=> MoveBox.folder; icon: Glyph.folder; enabled: !MoveBox.busy; accepted => { MoveBox.save(); } }
+        Button { text: "Browse"; enabled: !MoveBox.busy; clicked => { MoveBox.browse(); } }
+    }
+    if MoveBox.error != "": Text { text: MoveBox.error; color: Mocha.red; font-size: Mocha.fs-small; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        Button { text: MoveBox.busy ? "Hide" : "Cancel"; clicked => { MoveBox.open = false; } }
+        Button { text: MoveBox.busy ? "Moving" : "Save"; icon: Glyph.check; primary: true; enabled: !MoveBox.busy && MoveBox.name != "" && MoveBox.folder != ""; clicked => { MoveBox.save(); } }
+    }
+}
+
+component CategoryDialog inherits Sheet {
+    card-width: 340px;
+    dismiss => { CatBox.open = false; }
+    Text { text: "Category"; font-size: Mocha.fs-title; font-weight: 600; color: Mocha.text; }
+    Text { text: CatBox.title; font-size: Mocha.fs-body; color: Mocha.subtext1; overflow: elide; }
+    Flickable {
+        height: min(CatBox.names.length * 34px, max(68px, root.height - 220px));
+        content-height: CatBox.names.length * 34px;
+        for c[i] in CatBox.names: MenuRow {
+            y: i * 34px;
+            width: parent.width;
+            text: c;
+            icon: i == CatBox.current ? Glyph.check : "";
+            current: i == CatBox.current;
+            clicked => { CatBox.pick(i); }
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        Button { text: "Cancel"; clicked => { CatBox.open = false; } }
     }
 }
 
@@ -3494,7 +3784,7 @@ component RuleDialog inherits Sheet {
 }
 
 export component AppWindow inherits Window {
-    title: "Seamless Download Manager";
+    title: "Sluice";
     icon: @image-url("../assets/icon-128.png");
     background: transparent;
     preferred-width: 1120px;
@@ -3505,7 +3795,9 @@ export component AppWindow inherits Window {
     default-font-size: 13px;
 
     property <bool> wide: self.width >= 760px;
-    property <bool> compact-tools: self.width < 1040px;
+    // What is left for the toolbar beside the sidebar. The torrent buttons need more of it.
+    property <length> tools-room: self.width - (!root.wide ? 0px : Ui.sidebar-open ? Ui.sidebar-width : 56px);
+    property <bool> compact-tools: root.tools-room < (Ui.torrent-mode ? 1000px : 804px);
     property <bool> narrow-tools: self.width < 560px;
 
     public function focus-add() { add.focus-url(); }
@@ -3558,11 +3850,7 @@ export component AppWindow inherits Window {
                     visible: Ui.page == "list";
                     width: parent.width;
                     height: parent.height;
-                    window-width: root.width;
-                    show-size: root.width >= 600px;
-                    show-speed: root.width >= 860px;
-                    show-eta: root.width >= 980px;
-                    show-added: root.width >= 1080px;
+                    room-across: root.tools-room;
                 }
                 if Ui.page == "torrents": TorrentsPage { width: parent.width; height: parent.height; }
                 if Ui.page == "settings": SettingsPage { width: parent.width; height: parent.height; }
@@ -3594,11 +3882,15 @@ export component AppWindow inherits Window {
 
     if Confirm.open: ConfirmDialog { }
     if Limit.open: LimitDialog { }
+    if TrackBox.open: TrackersDialog { }
+    if MoveBox.open: MoveDialog { }
+    if CatBox.open: CategoryDialog { }
     if SumBox.open: SumDialog { }
     if BatchBox.open: BatchDialog { }
     if SiteBox.open: SiteDialog { }
     if PowerBox.open: PowerDialog { }
     if PluginBox.open: PluginsDialog { }
+    if TorrentBox.sites-open: SitesDialog { }
     if FeedBox.open && !FeedBox.editing: FeedsDialog { }
     if FeedBox.open && FeedBox.editing: RuleDialog { }
 

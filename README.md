@@ -1,6 +1,6 @@
 <div align="center">
 
-# Seamless Download Manager
+# Sluice
 
 **A fast download manager for Windows, written in Rust, with its own browser extension.**
 
@@ -9,44 +9,44 @@
   ·
   <a href="#features">Features</a>
   ·
-  <a href="https://github.com/DavidHiFi/seamless-download-manager/releases">Releases</a>
+  <a href="https://github.com/DavidHiFi/sluice/releases">Releases</a>
 </h6>
 
 <img src="https://raw.githubusercontent.com/DavidHiFi/.github/main/assets/mocha-bar.svg" width="100%" height="6" alt="">
 
 <br><br>
 
-<a href="https://github.com/DavidHiFi/seamless-download-manager/stargazers"><img src="https://img.shields.io/github/stars/DavidHiFi/seamless-download-manager?style=for-the-badge&label=stars&colorA=313244&colorB=b4befe&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2Ij48cGF0aCBkPSJNMjM1LjI0LDg0LjM4bC0yOC4wNiwyMy42OCw4LjU2LDM1LjM5YTEzLjM0LDEzLjM0LDAsMCwxLTUuMDksMTMuOTEsMTMuNTQwLDEzLjU0MCwwLDAsMS0xNSwuNjlMMTY0LDEzOWwtMzEuNjUsMTkuMDZhMTMuNTEsMTMuNTEsMCwwLDEtMTUtLjY5LDEzLjMyLDEzLjMyMCwwLDAsMS01LjEtMTMuOTFsOC41Ni0zNS4zOUw5Mi43Niw4NC4zOGExMy4zOSwxMy4zOSwwLDAsMSw3LjY2LTIzLjU4bDM2Ljk0LTIuOTIwLDE0LjIxLTMzLjY2YTEzLjUxLDEzLjUxLDAsMCwxLDI0Ljg2LDBsMTQuMjEsMzMuNjYsMzYuOTQsMi45MmExMy4zOSwxMy4zOSwwLDAsMSw3LjY2LDIzLjU4Wk04OC4xMSwxMTEuODlhOCw4LDAsMCwwLTExLjMyLDBMMTguMzQsMTcwLjM0YTgsOCwwLDAsMCwxMS4zMiwxMS4zMmw1OC40NS01OC40NUE4LDgsMCwwLDAsODguMTEsMTExLjg5Wm0tLjUsNjEuMTlMMzQuMzQsMjI2LjM0YTgsOCwwLDAsMCwxMS4zMiwxMS4zMmw1My4yNi01My4yN2E4LDgsMCwwLDAtMTEuMzEtMTEuMzFabTczLTEtNTQuMjksNTQuMjhhOCw4LDAsMCwwLDExLjMyLDExLjMyMGw1NC4yOC01NC4yOGE4LDgsMCwwLDAtMTEuMzEtMTEuMzJaIiBzdHlsZT0iZmlsbDojQ0RENkY0OyIvPjwvc3ZnPg==" alt="GitHub stars"></a>
-<a href="https://github.com/DavidHiFi/seamless-download-manager/releases/latest"><img src="https://img.shields.io/github/v/release/DavidHiFi/seamless-download-manager?style=for-the-badge&label=release&colorA=313244&colorB=a6e3a1&logo=github&logoColor=cdd6f4" alt="Latest release"></a>
-<a href="https://github.com/DavidHiFi/seamless-download-manager/releases"><img src="https://img.shields.io/github/downloads/DavidHiFi/seamless-download-manager/total?style=for-the-badge&label=downloads&colorA=313244&colorB=89b4fa&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2Ij48cGF0aCBkPSJNMjI0LDE0NHY2NGE4LDgsMCwwLDEtOCw4SDQwYTgsOCwwLDAsMS04LThWMTQ0YTgsOCwwLDAsMSwxNiwwdjU2SDIwOFYxNDRhOCw4LDAsMCwxLDE2LDBabS0xMDEuNjYsNS42NmE4LDgsMCwwLDAsMTEuMzIsMGw0MC00MGE4LDgsMCwwLDAtMTEuMzItMTEuMzJMMTM2LDEyNC42OVYzMmE4LDgsMCwwLDAtMTYsMHY5Mi42OUw5My42Niw5OC4zNGE4LDgsMCwwLDAtMTEuMzIsMTEuMzJaIiBzdHlsZT0iZmlsbDojQ0RENkY0OyIvPjwvc3ZnPg==" alt="Total downloads"></a>
+<a href="https://github.com/DavidHiFi/sluice/stargazers"><img src="https://img.shields.io/github/stars/DavidHiFi/sluice?style=for-the-badge&label=stars&colorA=313244&colorB=b4befe&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2Ij48cGF0aCBkPSJNMjM1LjI0LDg0LjM4bC0yOC4wNiwyMy42OCw4LjU2LDM1LjM5YTEzLjM0LDEzLjM0LDAsMCwxLTUuMDksMTMuOTEsMTMuNTQwLDEzLjU0MCwwLDAsMS0xNSwuNjlMMTY0LDEzOWwtMzEuNjUsMTkuMDZhMTMuNTEsMTMuNTEsMCwwLDEtMTUtLjY5LDEzLjMyLDEzLjMyMCwwLDAsMS01LjEtMTMuOTFsOC41Ni0zNS4zOUw5Mi43Niw4NC4zOGExMy4zOSwxMy4zOSwwLDAsMSw3LjY2LTIzLjU4bDM2Ljk0LTIuOTIwLDE0LjIxLTMzLjY2YTEzLjUxLDEzLjUxLDAsMCwxLDI0Ljg2LDBsMTQuMjEsMzMuNjYsMzYuOTQsMi45MmExMy4zOSwxMy4zOSwwLDAsMSw3LjY2LDIzLjU4Wk04OC4xMSwxMTEuODlhOCw4LDAsMCwwLTExLjMyLDBMMTguMzQsMTcwLjM0YTgsOCwwLDAsMCwxMS4zMiwxMS4zMmw1OC40NS01OC40NUE4LDgsMCwwLDAsODguMTEsMTExLjg5Wm0tLjUsNjEuMTlMMzQuMzQsMjI2LjM0YTgsOCwwLDAsMCwxMS4zMiwxMS4zMmw1My4yNi01My4yN2E4LDgsMCwwLDAtMTEuMzEtMTEuMzFabTczLTEtNTQuMjksNTQuMjhhOCw4LDAsMCwwLDExLjMyLDExLjMyMGw1NC4yOC01NC4yOGE4LDgsMCwwLDAtMTEuMzEtMTEuMzJaIiBzdHlsZT0iZmlsbDojQ0RENkY0OyIvPjwvc3ZnPg==" alt="GitHub stars"></a>
+<a href="https://github.com/DavidHiFi/sluice/releases/latest"><img src="https://img.shields.io/github/v/release/DavidHiFi/sluice?style=for-the-badge&label=release&colorA=313244&colorB=a6e3a1&logo=github&logoColor=cdd6f4" alt="Latest release"></a>
+<a href="https://github.com/DavidHiFi/sluice/releases"><img src="https://img.shields.io/github/downloads/DavidHiFi/sluice/total?style=for-the-badge&label=downloads&colorA=313244&colorB=89b4fa&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2Ij48cGF0aCBkPSJNMjI0LDE0NHY2NGE4LDgsMCwwLDEtOCw4SDQwYTgsOCwwLDAsMS04LThWMTQ0YTgsOCwwLDAsMSwxNiwwdjU2SDIwOFYxNDRhOCw4LDAsMCwxLDE2LDBabS0xMDEuNjYsNS42NmE4LDgsMCwwLDAsMTEuMzIsMGw0MC00MGE4LDgsMCwwLDAtMTEuMzItMTEuMzJMMTM2LDEyNC42OVYzMmE4LDgsMCwwLDAtMTYsMHY5Mi42OUw5My42Niw5OC4zNGE4LDgsMCwwLDAtMTEuMzIsMTEuMzJaIiBzdHlsZT0iZmlsbDojQ0RENkY0OyIvPjwvc3ZnPg==" alt="Total downloads"></a>
 <br>
 <img src="https://img.shields.io/badge/platform-Windows-fab387?style=for-the-badge&colorA=313244&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI0NERDZGNCIgZD0iTTMgM2g4LjV2OC41SDN6TTEyLjUgM0gyMXY4LjVoLTguNXpNMyAxMi41aDguNVYyMUgzek0xMi41IDEyLjVIMjFWMjFoLTguNXoiLz48L3N2Zz4=" alt="Platform: Windows">
-<a href="https://github.com/DavidHiFi/seamless-download-manager/releases/latest"><img src="https://img.shields.io/badge/scanned-VirusTotal-94e2d5?style=for-the-badge&colorA=313244&logo=virustotal&logoColor=cdd6f4" alt="Every release file is scanned on VirusTotal and listed with its SHA-256 checksum"></a>
+<a href="https://github.com/DavidHiFi/sluice/releases/latest"><img src="https://img.shields.io/badge/scanned-VirusTotal-94e2d5?style=for-the-badge&colorA=313244&logo=virustotal&logoColor=cdd6f4" alt="Every release file is scanned on VirusTotal and listed with its SHA-256 checksum"></a>
 
 <br><br>
 
 <p>A download manager for Windows with many connections per file, queues, video and torrent support, and its own browser extension. It also comes as a Windhawk mod.</p>
 
 <p>
-<a href="https://github.com/DavidHiFi/seamless-download-manager/releases/latest"><img src="https://img.shields.io/badge/download-latest%20release-a6e3a1?style=for-the-badge&colorA=313244&logo=github&logoColor=cdd6f4" alt="Download the latest release" height="40"></a>
+<a href="https://github.com/DavidHiFi/sluice/releases/latest"><img src="https://img.shields.io/badge/download-latest%20release-a6e3a1?style=for-the-badge&colorA=313244&logo=github&logoColor=cdd6f4" alt="Download the latest release" height="40"></a>
 <a href="https://discord.gg/PETWgTfS9x"><img src="https://img.shields.io/badge/join%20the%20discord-HaloCord-b4befe?style=for-the-badge&colorA=313244&logo=discord&logoColor=cdd6f4" alt="Join the Discord server" height="40"></a>
 </p>
 
 <br><br>
 
-<img src="docs/images/preview.png" alt="Seamless Download Manager with a few downloads in the list, the sidebar and the toolbar" width="100%">
+<img src="docs/images/preview.png" alt="Sluice with a few downloads in the list, the sidebar and the toolbar" width="100%">
 
 </div>
 
 ## Install
 
-1. Download `seamless-download-manager-setup.exe` from the latest release and run it.
+1. Download `sluice-setup.exe` from the latest release and run it.
 2. Pick what you want (start with Windows, Start menu, connect your browsers) and press **Install**. It installs for your account only, so it needs no admin rights.
-3. Add the browser extension from the same release. Chromium browsers: unzip `extension-chromium.zip`, open the extensions page, turn on developer mode and choose **Load unpacked**. Zen and Firefox: open `seamless-download-manager.xpi`.
+3. Add the browser extension from the same release. Chromium browsers: unzip `sluice-chromium.zip`, open the extensions page, turn on developer mode and choose **Load unpacked**. Zen and Firefox: open `sluice.xpi`.
 
 To update, run the newer installer. To remove it, use Settings > Apps, or run the installer again and press Remove. Your downloaded files always stay.
 
-Part of the Seamless family from [Seamless Workshop](https://github.com/DavidHiFi/seamless-workshop). It is a standalone app, not a Windhawk mod: it runs in your tray and starts with Windows when you turn that on.
+Made by [Seamless Workshop](https://github.com/DavidHiFi/seamless-workshop). It is a standalone app, not a Windhawk mod: it runs in your tray and starts with Windows when you turn that on.
 
 ## Features
 
@@ -70,7 +70,7 @@ Part of the Seamless family from [Seamless Workshop](https://github.com/DavidHiF
 
 <br>
 
-Run these against `seamless-download-manager.exe` in `%LOCALAPPDATA%\SeamlessDownloadManager\bin`:
+Run these against `sluice.exe` in `%LOCALAPPDATA%\Sluice\bin`:
 
 ```text
 download add --link <url> [--folder <dir>] [--name <file>] [--start]
@@ -96,17 +96,17 @@ Needs Rust 1.85 or newer on Windows (64-bit).
 cargo test --workspace   # a debug build: the window tests find rows by the names only debug builds keep
 cargo build --release --workspace
 # The installer packs the release programs, so build it after them:
-$env:SDM_SETUP_REQUIRE_PAYLOAD = "1"; cargo build --release -p sdm-setup
+$env:SLUICE_SETUP_REQUIRE_PAYLOAD = "1"; cargo build --release -p sluice-setup
 # Browser extension (Pillow and resvg_py for the icons):
 powershell -File extension\build.ps1
 ```
 
 | Folder | What it is |
 |---|---|
-| `crates/sdm-engine` | Downloading: connections, parts, resume, streams |
-| `crates/sdm-core` | Download list, queues, settings, storage |
-| `crates/sdm-api` | The local, keyed link the extension talks to |
-| `crates/sdm-ffi` | The engine as a library, with the same commands the app uses ([commands](docs/engine-library.md)) |
+| `crates/sluice-engine` | Downloading: connections, parts, resume, streams |
+| `crates/sluice-core` | Download list, queues, settings, storage |
+| `crates/sluice-api` | The local, keyed link the extension talks to |
+| `crates/sluice-ffi` | The engine as a library, with the same commands the app uses ([commands](docs/engine-library.md)) |
 | `app` | The window, tray and command line |
 | `host` | The small browser helper |
 | `setup` | The installer |
@@ -124,11 +124,11 @@ Bug reports with steps and the link that failed (if you can share it), screensho
 
 Thank you for every star.
 
-<a href="https://www.star-history.com/?repos=DavidHiFi%2Fseamless-download-manager&amp;type=date">
+<a href="https://www.star-history.com/?repos=DavidHiFi%2Fsluice&amp;type=date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=DavidHiFi/seamless-download-manager&amp;type=date&amp;theme=dark&amp;legend=top-left" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=DavidHiFi/seamless-download-manager&amp;type=date" />
-    <img alt="DavidHiFi/seamless-download-manager GitHub star history" src="https://api.star-history.com/chart?repos=DavidHiFi/seamless-download-manager&amp;type=date" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=DavidHiFi/sluice&amp;type=date&amp;theme=dark&amp;legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=DavidHiFi/sluice&amp;type=date" />
+    <img alt="DavidHiFi/sluice GitHub star history" src="https://api.star-history.com/chart?repos=DavidHiFi/sluice&amp;type=date" />
   </picture>
 </a>
 
@@ -158,7 +158,7 @@ Built on [Rust](https://www.rust-lang.org), with [Slint](https://slint.dev), [To
 
 The video helpers that ship with the app: [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense) and [FFmpeg](https://ffmpeg.org) (LGPL/GPL per build), packed for the release they are fetched from.
 
-> Missing or wrong credit? [Open an issue](https://github.com/DavidHiFi/seamless-download-manager/issues/new) and I'll fix it.
+> Missing or wrong credit? [Open an issue](https://github.com/DavidHiFi/sluice/issues/new) and I'll fix it.
 
 ## Disclaimers
 

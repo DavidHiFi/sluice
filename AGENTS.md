@@ -1,11 +1,11 @@
-# Seamless Download Manager
+# Sluice
 
-A standalone Rust download manager app (not a Windhawk mod) with a built-in torrent client and torrent search, part of the Seamless family from Seamless Workshop. The Slint app is `app\`, the shared engine is `crates\`, the browser link and installer helper is `host\`, the installer is `setup\`.
+A standalone Rust download manager app (not a Windhawk mod) with a built-in torrent client and torrent search, made by Seamless Workshop. The Slint app is `app\`, the shared engine is `crates\`, the browser link and installer helper is `host\`, the installer is `setup\`.
 
 ## Live files
 
-- Settings: `%LOCALAPPDATA%\SeamlessDownloadManager\settings.json`.
-- Search plugins in use: `%LOCALAPPDATA%\SeamlessDownloadManager\search\nova3\`. The shipped copy is `plugins\nova3\`, packed into the program at build time by `crates\sdm-core\build.rs`.
+- Settings: `%LOCALAPPDATA%\Sluice\settings.json`.
+- Search plugins in use: `%LOCALAPPDATA%\Sluice\search\nova3\`. The shipped copy is `plugins\nova3\`, packed into the program at build time by `crates\sluice-core\build.rs`.
 
 ## Rules
 
@@ -19,4 +19,3 @@ A standalone Rust download manager app (not a Windhawk mod) with a built-in torr
 ## Notes
 
 - State file: `H:\System Configuration\notes\2026-12-11-sdm-search-state.md`.
-- Plan and parts list: `docs\search-plan.md`.

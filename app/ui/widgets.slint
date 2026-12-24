@@ -1,6 +1,28 @@
 import { Mocha, Glyph } from "theme.slint";
 import { CaretInput } from "caret.slint";
 
+// The one way to draw an icon: a fixed box with the glyph's ink centred in it.
+export component Icon inherits Rectangle {
+    in property <string> glyph;
+    in property <length> size: 14px;
+    in property <color> tint: Mocha.subtext1;
+    preferred-width: size * 1.3;
+    preferred-height: size * 1.3;
+    horizontal-stretch: 0;
+    Text {
+        x: (parent.width - self.width) / 2 - Glyph.shift(root.glyph) * root.size;
+        y: root.glyph == Glyph.chevron ? root.size * 0.057 : 0px;
+        // Wider than the glyph: a tight box cuts it.
+        width: root.size * 2.4;
+        height: parent.height;
+        text: root.glyph;
+        font-size: root.size;
+        color: root.tint;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 // The 2px gradient ring drawn over a box's resting edge, faded in so nothing jumps.
 export component HoverEdge inherits Rectangle {
     in property <bool> lit;
@@ -77,14 +99,11 @@ export component Button inherits Rectangle {
         padding-right: compact || text == "" ? 9px : 14px;
         spacing: 8px;
         alignment: center;
-        if root.icon != "": Text {
-            text: root.icon;
-            // A fixed box: the icon font draws wider than it says, and a tight box cuts the glyph.
+        if root.icon != "": Icon {
+            glyph: root.icon;
             width: 18px;
-            font-size: 14px;
-            vertical-alignment: center;
-            horizontal-alignment: center;
-            color: root.danger ? Mocha.red : root.primary ? Mocha.blue : Mocha.subtext1;
+            size: 14px;
+            tint: root.danger ? Mocha.red : root.primary ? Mocha.blue : Mocha.subtext1;
         }
         if root.text != "" && !root.compact: Text {
             text: root.text;
@@ -179,13 +198,11 @@ export component Field inherits Rectangle {
         padding-left: 11px;
         padding-right: 11px;
         spacing: 8px;
-        if root.icon != "": Text {
-            text: root.icon;
+        if root.icon != "": Icon {
+            glyph: root.icon;
             width: 16px;
-            color: Mocha.overlay0;
-            vertical-alignment: center;
-            horizontal-alignment: center;
-            font-size: 13px;
+            size: 13px;
+            tint: Mocha.overlay0;
         }
         input := CaretInput {
             horizontal-stretch: 1;
@@ -233,13 +250,11 @@ export component MenuRow inherits Rectangle {
         padding-left: 10px;
         padding-right: 12px;
         spacing: 10px;
-        Text {
-            text: root.icon;
+        Icon {
+            glyph: root.icon;
             width: 16px;
-            font-size: 13px;
-            color: root.danger ? Mocha.red : Mocha.blue;
-            vertical-alignment: center;
-            horizontal-alignment: center;
+            size: 13px;
+            tint: root.danger ? Mocha.red : Mocha.blue;
         }
         Text {
             text: root.text;
@@ -307,11 +322,11 @@ export component Dropdown inherits Rectangle {
             overflow: elide;
             horizontal-stretch: 1;
         }
-        Text {
-            text: Glyph.chevron;
-            color: Mocha.overlay0;
-            font-size: 10px;
-            vertical-alignment: center;
+        Icon {
+            glyph: Glyph.chevron;
+            width: 12px;
+            size: 10px;
+            tint: Mocha.overlay0;
         }
     }
 
@@ -387,7 +402,6 @@ export component ScrollThumb inherits Rectangle {
     in property <length> visible-height;
     property <length> range: max(0px, viewport-height - visible-height);
     property <length> thumb-h: max(36px, visible-height * min(1, visible-height / max(1px, viewport-height)));
-    property <length> start;
 
     width: 8px;
     visible: range > 0px;
@@ -404,14 +418,42 @@ export component ScrollThumb inherits Rectangle {
 
         ta := TouchArea {
             mouse-cursor: default;
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.down {
-                    root.start = -root.viewport-y;
-                }
-            }
             moved => {
                 if self.pressed && root.height > root.thumb-h {
-                    root.viewport-y = -clamp(root.start + (self.mouse-y - self.pressed-y) * root.range / (root.height - root.thumb-h), 0px, root.range);
+                    // The thumb moves with the mouse, so mouse-y only holds what is left to travel.
+                    root.viewport-y = -clamp(-root.viewport-y + (self.mouse-y - self.pressed-y) * root.range / (root.height - root.thumb-h), 0px, root.range);
+                }
+            }
+        }
+    }
+}
+
+// The same thumb lying down, for a list with more columns than fit.
+export component ScrollThumbAcross inherits Rectangle {
+    in-out property <length> viewport-x;
+    in property <length> viewport-width;
+    in property <length> visible-width;
+    property <length> range: max(0px, viewport-width - visible-width);
+    property <length> thumb-w: max(36px, visible-width * min(1, visible-width / max(1px, viewport-width)));
+
+    height: 8px;
+    visible: range > 0px;
+
+    Rectangle {
+        y: 1px;
+        height: ta.has-hover || ta.pressed ? 6px : 4px;
+        width: root.thumb-w;
+        x: root.range > 0 ? (-root.viewport-x / root.range) * (root.width - root.thumb-w) : 0;
+        border-radius: 4px;
+        background: Mocha.thumb-grad;
+        opacity: ta.has-hover || ta.pressed ? 1.0 : 0.78;
+        animate opacity, height { duration: Mocha.fast; easing: ease-out; }
+
+        ta := TouchArea {
+            mouse-cursor: default;
+            moved => {
+                if self.pressed && root.width > root.thumb-w {
+                    root.viewport-x = -clamp(-root.viewport-x + (self.mouse-x - self.pressed-x) * root.range / (root.width - root.thumb-w), 0px, root.range);
                 }
             }
         }

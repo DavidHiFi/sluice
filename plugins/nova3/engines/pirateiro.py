@@ -1,8 +1,9 @@
-# VERSION: 1.5
+# VERSION: 1.6
 # AUTHORS: LightDestory (https://github.com/LightDestory)
 # CONTRIBUTORS: YoWhatupGee (https://github.com/YoWhatupGee)
 
 import re
+import socket
 import urllib.parse
 
 from html import unescape
@@ -83,7 +84,11 @@ class pirateiro(object):
             return torrents
 
     def download_torrent(self, info):
+        # Local change 2026-12-22: the site takes 35 to 40 s to answer for one torrent page.
+        socket.setdefaulttimeout(90)
         torrent_page = retrieve_url(urllib.parse.unquote(info))
+        if not torrent_page:
+            raise Exception("Pirateiro did not answer. Try again in a minute.")
         magnet_match = re.search(r"\"(magnet:.*?)\"", torrent_page)
         if magnet_match and magnet_match.groups():
             print("{0} {1}".format(magnet_match.groups()[0], info))
@@ -97,7 +102,7 @@ class pirateiro(object):
                     dl_link.groups()[0].replace("kickasstorrents", "katcr")
                 )
             else:
-                raise Exception("Error, please fill a bug report!")
+                raise Exception("Pirateiro has no download link for this one.")
 
     def search(self, what, cat="all"):
         words = urllib.parse.unquote(what.replace("+", " ")).split()

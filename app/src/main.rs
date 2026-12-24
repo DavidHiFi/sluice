@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 
+mod acts;
 mod cli;
 mod extras;
 mod feeds;
 mod fmt;
 mod inbox;
+mod sites;
 mod tray;
 mod win;
 #[cfg(test)]
@@ -19,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
-use sdm_core::settings::{SpeedLimitMode, UnitMode};
-use sdm_core::{AddRequest, Category, DownloadView, Manager, ManagerEvent, PowerAction, Queue, SourceKind, Status, Weekday};
+use sluice_core::settings::{SpeedLimitMode, UnitMode};
+use sluice_core::{AddRequest, Category, DownloadView, Manager, ManagerEvent, PowerAction, Queue, SourceKind, Status, Weekday};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 slint::include_modules!();
@@ -31,7 +33,7 @@ const SETTINGS_DIRTY: u8 = 4;
 
 fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("SeamlessDownloadManager")
+    base.join("Sluice")
 }
 
 /// What the window keeps between refreshes. Lives on the window thread only.
@@ -90,7 +92,7 @@ fn main() -> Result<()> {
     // Before the API is up: a browser batch sent while this window starts, or
     // one bigger than the event channel, waits in the manager for the window.
     manager.keep_add_requests();
-    let api = rt.block_on(sdm_api::serve(manager.clone()));
+    let api = rt.block_on(sluice_api::serve(manager.clone()));
     let (api_up, api_text) = match &api {
         Ok(handle) => (true, format!("Listening on port {}.", handle.port())),
         Err(e) => (false, format!("Could not start: {e}")),
@@ -106,6 +108,7 @@ fn main() -> Result<()> {
         let detail = app.global::<Detail>();
         detail.set_open(settings.details_open);
         detail.set_pane_height(settings.details_height.clamp(120, 700) as f32);
+        acts::load_columns(&app, &settings.columns);
     }
 
     // Put the window back where it was, unless that spot's monitor is gone; then it
@@ -161,6 +164,7 @@ fn main() -> Result<()> {
     wire_prefs(&app, &view);
     wire_queues(&app, &view);
     extras::wire(&app, &view);
+    acts::wire(&app, &view);
 
     let tray = tray::Tray::new(app.as_weak());
     let has_tray = tray.is_some();
@@ -263,7 +267,7 @@ fn main() -> Result<()> {
 /// A second launch hands its link (if any) to the running copy, asks it to
 /// come forward, then exits.
 async fn wake_running_copy(dir: &std::path::Path, link: Option<String>) {
-    let Ok(settings) = sdm_core::Settings::load(&dir.join("settings.json")) else { return };
+    let Ok(settings) = sluice_core::Settings::load(&dir.join("settings.json")) else { return };
     let client = reqwest::Client::new();
     let base = format!("http://127.0.0.1:{}", settings.api_port);
     if let Some(url) = link {
@@ -313,6 +317,9 @@ fn listen(manager: &Arc<Manager>, shared: Arc<Shared>, weak: slint::Weak<AppWind
                 }
                 Ok(ManagerEvent::ShowRequested) => {
                     let _ = weak.upgrade_in_event_loop(|app| app.global::<Ui>().invoke_action("show".into()));
+                }
+                Ok(ManagerEvent::QuietShowRequested) => {
+                    let _ = weak.upgrade_in_event_loop(|app| app.global::<Ui>().invoke_action("show-quiet".into()));
                 }
                 Ok(ManagerEvent::ExitRequested) => {
                     let _ = weak.upgrade_in_event_loop(|app| app.global::<Ui>().invoke_action("quit".into()));
@@ -651,6 +658,8 @@ fn refresh(app: &AppWindow, v: &mut View) {
     ui.set_any_running_selected(sel.iter().any(|d| d.status.is_running() || d.status == Status::Queued));
     ui.set_any_paused_selected(sel.iter().any(|d| !d.status.is_running() && d.status != Status::Completed));
     ui.set_selected_finished(!sel.is_empty() && sel.iter().all(|d| d.status == Status::Completed));
+    ui.set_selected_movable(sel.iter().all(|d| d.movable));
+    ui.set_selected_live(sel.iter().any(|d| d.torrent && (d.status.is_running() || d.seeding)));
 
     let count = |f: &dyn Fn(&DownloadView) -> bool| all.iter().filter(|&d| f(d)).count();
     let running_now = count(&|d| d.status.is_running());
@@ -844,7 +853,7 @@ fn refresh_detail(app: &AppWindow, v: &View, decimal: bool, now: &chrono::DateTi
 
 /// Sends the new file choice for the one selected running torrent. At least one file
 /// must stay picked: a torrent with none would finish having fetched nothing.
-fn set_wanted_files(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>, pick: impl FnOnce(&[sdm_engine::TorrentFile]) -> Vec<usize>) {
+fn set_wanted_files(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>, pick: impl FnOnce(&[sluice_engine::TorrentFile]) -> Vec<usize>) {
     let (manager, ids) = {
         let v = view.borrow();
         (v.manager.clone(), selected_ids(&v))
@@ -995,6 +1004,7 @@ fn wire_list(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>) {
         ui.on_list_sorted(move || {
             if let Some(app) = weak.upgrade() {
                 refresh(&app, &mut view.borrow_mut());
+                acts::save_columns(&app, &view);
             }
         });
     }
@@ -1147,22 +1157,33 @@ fn wire_list(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>) {
                 limit.set_open(false);
                 return;
             };
-            let rate = if limit.get_on() {
-                match parse_num(&limit.get_kb(), "The speed limit", 1, 10_000_000) {
-                    Ok(kb) => kb * 1024,
-                    Err(e) => {
-                        limit.set_error(e.into());
-                        return;
-                    }
+            let read = |on: bool, text: SharedString, label: &str| {
+                if on { parse_num(&text, label, 1, 10_000_000).map(|kb| kb * 1024) } else { Ok(0) }
+            };
+            let torrent = limit.get_torrent();
+            let both = read(limit.get_on(), limit.get_kb(), "The speed limit")
+                .and_then(|down| Ok((down, read(torrent && limit.get_up_on(), limit.get_up_kb(), "The upload limit")?)));
+            let (rate, up) = match both {
+                Ok(both) => both,
+                Err(e) => {
+                    limit.set_error(e.into());
+                    return;
                 }
-            } else {
-                0
             };
             let manager = view.borrow().manager.clone();
-            manager.set_speed_limit(id, rate);
+            if torrent {
+                manager.set_limits(id, rate, up);
+            } else {
+                manager.set_speed_limit(id, rate);
+            }
             view.borrow_mut().pending_limit = None;
             limit.set_open(false);
-            let text = if rate == 0 { "Speed limit removed".to_string() } else { format!("Limited to {} KB per second", rate / 1024) };
+            let text = match (rate / 1024, up / 1024) {
+                (0, 0) => "Speed limit removed".to_string(),
+                (down, 0) => format!("Limited to {down} KB per second"),
+                (0, up) => format!("Upload limited to {up} KB per second"),
+                (down, up) => format!("Limited to {down} KB down and {up} KB up per second"),
+            };
             toast(&app, &view, text, 1);
         });
     }
@@ -1194,6 +1215,7 @@ fn run_action(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>, n
     };
     match name {
         "show" => show_window(app, view),
+        "show-quiet" => show_window_quiet(app, view),
         "quit" => {
             shared.quitting.store(true, Ordering::SeqCst);
             if let Some(hwnd) = win::hwnd_of(app.window())
@@ -1324,9 +1346,17 @@ fn run_action(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>, n
             limit.set_on(item.speed_limit > 0);
             let kb = if item.speed_limit > 0 { (item.speed_limit / 1024).max(1) } else { 512 };
             limit.set_kb(kb.to_string().into());
+            limit.set_torrent(item.torrent);
+            limit.set_up_on(item.upload_limit > 0);
+            let up = if item.upload_limit > 0 { (item.upload_limit / 1024).max(1) } else { 128 };
+            limit.set_up_kb(up.to_string().into());
             limit.set_error("".into());
             limit.set_open(true);
             view.borrow_mut().pending_limit = Some(item.id);
+            return;
+        }
+        "recheck" | "reannounce" | "trackers" | "move" | "category" => {
+            acts::run(app, view, name, &items);
             return;
         }
         "queue-up" | "queue-down" => {
@@ -1388,7 +1418,7 @@ fn apply_page_nav(app: &AppWindow, view: &Rc<RefCell<View>>, page: &str) {
 }
 
 fn refresh_search_scopes(app: &AppWindow, manager: &Arc<Manager>) {
-    let plugins = sdm_core::search_plugins::list_plugins(manager.data_dir(), &manager.settings().search);
+    let plugins = sluice_core::search_plugins::list_plugins(manager.data_dir(), &manager.settings().search);
     let mut scopes: Vec<SharedString> = vec!["Enabled plugins".into(), "All plugins".into()];
     for p in &plugins {
         scopes.push(p.name.as_str().into());
@@ -1397,10 +1427,13 @@ fn refresh_search_scopes(app: &AppWindow, manager: &Arc<Manager>) {
 }
 
 fn refresh_plugins_dialog(app: &AppWindow, manager: &Arc<Manager>) {
-    let plugins = sdm_core::search_plugins::list_plugins(manager.data_dir(), &manager.settings().search);
+    let plugins = sluice_core::search_plugins::list_plugins(manager.data_dir(), &manager.settings().search);
+    let answers = sluice_core::search_plugins::last_answers(manager.data_dir());
     let rows: Vec<PluginRow> = plugins
         .iter()
         .map(|p| PluginRow {
+            tone: answers.get(&p.id).map_or(-1, |s| sites::tone(&s.state)),
+            last: answers.get(&p.id).map(|s| format!("Last search: {}", sites::about(s))).unwrap_or_default().into(),
             id: p.id.as_str().into(),
             name: p.name.as_str().into(),
             version: p.version.as_str().into(),
@@ -1436,7 +1469,7 @@ fn looks_like_video(text: &str) -> bool {
 
 fn wire_live_search(
     app: &AppWindow,
-    raw_hits: Arc<Mutex<Vec<sdm_core::search_plugins::SearchHit>>>,
+    raw_hits: Arc<Mutex<Vec<sluice_core::search_plugins::SearchHit>>>,
     search_gen: Arc<AtomicU64>,
 ) {
     let weak = app.as_weak();
@@ -1467,8 +1500,8 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
     let pbox = app.global::<PluginBox>();
     let weak = app.as_weak();
 
-    let raw_hits: Arc<Mutex<Vec<sdm_core::search_plugins::SearchHit>>> = Arc::new(Mutex::new(Vec::new()));
-    let shown_hits: Arc<Mutex<Vec<sdm_core::search_plugins::SearchHit>>> = Arc::new(Mutex::new(Vec::new()));
+    let raw_hits: Arc<Mutex<Vec<sluice_core::search_plugins::SearchHit>>> = Arc::new(Mutex::new(Vec::new()));
+    let shown_hits: Arc<Mutex<Vec<sluice_core::search_plugins::SearchHit>>> = Arc::new(Mutex::new(Vec::new()));
     let search_gen = Arc::new(AtomicU64::new(0));
 
     let hits_model: Rc<RefCell<Option<Rc<VecModel<TorrentHit>>>>> = Rc::new(RefCell::new(None));
@@ -1488,7 +1521,7 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
             let now = chrono::Local::now();
             let raw = raw_hits.lock().unwrap_or_else(|e| e.into_inner());
             let total = raw.len();
-            let mut list: Vec<&sdm_core::search_plugins::SearchHit> = raw
+            let mut list: Vec<&sluice_core::search_plugins::SearchHit> = raw
                 .iter()
                 .filter(|h| {
                     if min_seeds > 0 && h.seeders >= 0 && h.seeders < min_seeds {
@@ -1639,7 +1672,8 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
             let gen_id = search_gen.fetch_add(1, Ordering::SeqCst) + 1;
             t.set_busy(true);
             t.set_note(SharedString::new());
-            t.set_status_summary("Running enabled plugins...".into());
+            t.set_status_summary("Asking every site...".into());
+            sites::show(&t, &[]);
             raw_hits.lock().unwrap_or_else(|e| e.into_inner()).clear();
             apply_view(&app);
 
@@ -1650,7 +1684,7 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
                     0 => "enabled".to_string(),
                     1 => "all".to_string(),
                     n => {
-                        let plugins = sdm_core::search_plugins::list_plugins(&data_dir, &search_settings);
+                        let plugins = sluice_core::search_plugins::list_plugins(&data_dir, &search_settings);
                         plugins
                             .get((n - 2) as usize)
                             .map(|p| p.id.clone())
@@ -1659,7 +1693,7 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
                 };
                 // Hits land in the list as each backend finishes, not only at the very end.
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-                let mut job = Box::pin(sdm_core::search_plugins::search_with(
+                let mut job = Box::pin(sluice_core::search_plugins::search_with(
                     &data_dir, &search_settings, &query, &cat, &scope, Some(tx),
                 ));
                 let mut listening = true;
@@ -1672,7 +1706,7 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
                                 if generation.load(Ordering::SeqCst) != gen_id { return; }
                                 *rows.lock().unwrap_or_else(|e| e.into_inner()) = hits;
                                 let t = app.global::<TorrentBox>();
-                                t.set_status_summary(format!("{} sites checked", statuses.len()).into());
+                                sites::show(&t, &statuses);
                                 t.invoke_filter_changed();
                             });
                         }
@@ -1687,19 +1721,7 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
                     t.set_busy(false);
                     match res {
                         Ok(resp) => {
-                            let summary: Vec<String> = resp
-                                .statuses
-                                .iter()
-                                .take(8)
-                                .map(|s| {
-                                    if s.state == "error" {
-                                        format!("{}: error", s.name)
-                                    } else {
-                                        format!("{}: {}", s.name, s.count)
-                                    }
-                                })
-                                .collect();
-                            t.set_status_summary(summary.join("  ·  ").into());
+                            sites::show(&t, &resp.statuses);
                             let count = resp.hits.len();
                             *raw_hits.lock().unwrap_or_else(|e| e.into_inner()) = resp.hits;
                             t.set_note(if count == 0 {
@@ -1727,7 +1749,11 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
             if let Some(app) = weak.upgrade() {
                 let t = app.global::<TorrentBox>();
                 t.set_busy(false);
-                t.set_status_summary("Search stopped.".into());
+                if t.get_sites().row_count() == 0 {
+                    t.set_status_summary("Search stopped.".into());
+                } else {
+                    t.set_status_summary(format!("Stopped: {}", t.get_status_summary()).into());
+                }
                 t.invoke_filter_changed();
             }
         });
@@ -1781,7 +1807,7 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
             toast(&app, &view, format!("Preparing {}...", hit.name), 0);
             let shared = shared.clone();
             tokio::spawn(async move {
-                let res = sdm_core::search_plugins::resolve_download(&data_dir, &py, &hit.engine_id, &hit.link).await;
+                let res = sluice_core::search_plugins::resolve_download(&data_dir, &py, &hit.engine_id, &hit.link).await;
                 match res {
                     // The window timer picks these up: the add box for a link, a toast for a miss.
                     Ok(resolved) => {
@@ -1838,7 +1864,7 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
         pbox.on_toggle(move |index, enabled| {
             let Some(app) = weak.upgrade() else { return };
             let manager = view.borrow().manager.clone();
-            let plugins = sdm_core::search_plugins::list_plugins(manager.data_dir(), &manager.settings().search);
+            let plugins = sluice_core::search_plugins::list_plugins(manager.data_dir(), &manager.settings().search);
             let Some(p) = plugins.get(index as usize) else { return };
             let mut s = manager.settings();
             if enabled {
@@ -1855,9 +1881,9 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
         pbox.on_remove(move |index| {
             let Some(app) = weak.upgrade() else { return };
             let manager = view.borrow().manager.clone();
-            let plugins = sdm_core::search_plugins::list_plugins(manager.data_dir(), &manager.settings().search);
+            let plugins = sluice_core::search_plugins::list_plugins(manager.data_dir(), &manager.settings().search);
             let Some(p) = plugins.get(index as usize) else { return };
-            match sdm_core::search_plugins::remove_plugin(manager.data_dir(), &p.id) {
+            match sluice_core::search_plugins::remove_plugin(manager.data_dir(), &p.id) {
                 Ok(()) => {
                     refresh_plugins_dialog(&app, &manager);
                     toast(&app, &view, format!("Removed {}", p.name), 1);
@@ -1872,7 +1898,7 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
             let Some(app) = weak.upgrade() else { return };
             if let Some(path) = rfd::FileDialog::new().add_filter("Python plugin", &["py"]).pick_file() {
                 let manager = view.borrow().manager.clone();
-                match sdm_core::search_plugins::install_plugin_file(manager.data_dir(), &path) {
+                match sluice_core::search_plugins::install_plugin_file(manager.data_dir(), &path) {
                     Ok(info) => {
                         refresh_plugins_dialog(&app, &manager);
                         toast(&app, &view, format!("Installed {}", info.name), 1);
@@ -1897,7 +1923,7 @@ fn wire_torrents(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>
             let data_dir = manager.data_dir().to_path_buf();
             let weak = weak.clone();
             tokio::spawn(async move {
-                let res = sdm_core::search_plugins::install_plugin_url(&data_dir, &url).await;
+                let res = sluice_core::search_plugins::install_plugin_url(&data_dir, &url).await;
                 let manager = manager.clone();
                 let _ = weak.upgrade_in_event_loop(move |app| {
                     let pb = app.global::<PluginBox>();
@@ -2087,13 +2113,13 @@ fn wire_add(app: &AppWindow, view: &Rc<RefCell<View>>, shared: &Arc<Shared>) {
                 ..base
             };
             // A video job needs yt-dlp and ffmpeg on disk. Fetch them the first time.
-            if video && !sdm_core::tools::helpers_ready(&manager.data_dir(), quality == 4) {
+            if video && !sluice_core::tools::helpers_ready(&manager.data_dir(), quality == 4) {
                 add.set_info("Getting the video helpers, one time".into());
                 add.set_info_tone(0);
                 let weak = weak.clone();
                 let data_dir = manager.data_dir().to_path_buf();
                 tokio::spawn(async move {
-                    let result = sdm_core::tools::update(&data_dir).await;
+                    let result = sluice_core::tools::update(&data_dir).await;
                     let _ = weak.upgrade_in_event_loop(move |app| {
                         let add = app.global::<AddBox>();
                         match result {
@@ -2160,12 +2186,12 @@ fn load_prefs(app: &AppWindow, manager: &Arc<Manager>) {
     p.set_tint(s.window_tint);
     p.set_tint_text(((s.window_tint * 100.0).round() as u32).to_string().into());
     p.set_proxy_mode(match &s.proxy {
-        sdm_engine::ProxyConfig::System => 0,
-        sdm_engine::ProxyConfig::Direct => 1,
-        sdm_engine::ProxyConfig::Manual { .. } => 2,
+        sluice_engine::ProxyConfig::System => 0,
+        sluice_engine::ProxyConfig::Direct => 1,
+        sluice_engine::ProxyConfig::Manual { .. } => 2,
     });
     p.set_proxy_url(match &s.proxy {
-        sdm_engine::ProxyConfig::Manual { url } => url.as_str().into(),
+        sluice_engine::ProxyConfig::Manual { url } => url.as_str().into(),
         _ => SharedString::new(),
     });
     p.set_user_agent(s.user_agent.as_str().into());
@@ -2191,6 +2217,7 @@ fn load_prefs(app: &AppWindow, manager: &Arc<Manager>) {
     p.set_torrent_meta_secs(s.torrent.metadata_timeout_secs.to_string().into());
     p.set_torrent_remove_done(s.torrent.remove_on_limit);
     p.set_torrent_webhook(s.torrent.discord_webhook.as_str().into());
+    p.set_torrent_extra_trackers(s.torrent.extra_trackers.as_str().into());
     p.set_feeds_on(s.torrent.rss_enabled);
     p.set_feeds_minutes(s.torrent.rss_poll_minutes.to_string().into());
     p.set_search_hide_adult(s.search.hide_adult);
@@ -2209,11 +2236,11 @@ fn load_prefs(app: &AppWindow, manager: &Arc<Manager>) {
         let weak = app.as_weak();
         let data_dir = manager.data_dir().to_path_buf();
         tokio::spawn(async move {
-            let ready = sdm_core::tools::helpers_ready(&data_dir, false);
-            let ffmpeg = sdm_core::tools::ffmpeg_path(&data_dir).is_file();
+            let ready = sluice_core::tools::helpers_ready(&data_dir, false);
+            let ffmpeg = sluice_core::tools::ffmpeg_path(&data_dir).is_file();
             let version = if ready {
                 let dir = data_dir.clone();
-                tokio::task::spawn_blocking(move || sdm_core::tools::helper_version(&sdm_core::tools::ytdlp_path(&dir)))
+                tokio::task::spawn_blocking(move || sluice_core::tools::helper_version(&sluice_core::tools::ytdlp_path(&dir)))
                     .await
                     .unwrap_or_default()
             } else {
@@ -2270,9 +2297,9 @@ fn save_prefs(app: &AppWindow, manager: &Arc<Manager>) -> Result<(), String> {
     s.window_tint = (tint_pct as f32 / 100.0).clamp(0.18, 0.88);
     p.set_tint(s.window_tint);
     s.proxy = match p.get_proxy_mode() {
-        1 => sdm_engine::ProxyConfig::Direct,
-        2 => sdm_engine::ProxyConfig::Manual { url: p.get_proxy_url().trim().to_string() },
-        _ => sdm_engine::ProxyConfig::System,
+        1 => sluice_engine::ProxyConfig::Direct,
+        2 => sluice_engine::ProxyConfig::Manual { url: p.get_proxy_url().trim().to_string() },
+        _ => sluice_engine::ProxyConfig::System,
     };
     s.user_agent = p.get_user_agent().trim().to_string();
     s.ignore_ssl_certificates = p.get_ignore_ssl();
@@ -2300,8 +2327,12 @@ fn save_prefs(app: &AppWindow, manager: &Arc<Manager>) -> Result<(), String> {
     s.torrent.metadata_timeout_secs = parse_num(&p.get_torrent_meta_secs(), "The wait for a magnet's file list", 15, 600)?;
     s.torrent.remove_on_limit = p.get_torrent_remove_done();
     s.torrent.discord_webhook = p.get_torrent_webhook().trim().to_string();
+    s.torrent.extra_trackers = p.get_torrent_extra_trackers().trim().to_string();
+    if let Some(bad) = s.torrent.extra_trackers.split(|c: char| c.is_whitespace() || c == ',').find(|t| !t.is_empty() && !sluice_core::settings::is_tracker_url(t)) {
+        return Err(format!("This is not a tracker address: {bad}"));
+    }
     if !s.torrent.discord_webhook.is_empty() {
-        sdm_core::notice::webhook(&s.torrent.discord_webhook).map_err(|e| format!("Discord message: {e}"))?;
+        sluice_core::notice::webhook(&s.torrent.discord_webhook).map_err(|e| format!("Discord message: {e}"))?;
     }
     s.torrent.rss_enabled = p.get_feeds_on();
     s.torrent.rss_poll_minutes = parse_num(&p.get_feeds_minutes(), "Minutes between feed checks", 5, 10_080)? as u32;
@@ -2358,7 +2389,7 @@ fn wire_prefs(app: &AppWindow, view: &Rc<RefCell<View>>) {
         prefs.on_reset_all_defaults(move || {
             let Some(app) = weak.upgrade() else { return };
             let manager = view.borrow().manager.clone();
-            let mut def = sdm_core::settings::Settings::default();
+            let mut def = sluice_core::settings::Settings::default();
             // Keep the existing API key and Prowlarr/Jackett keys so the user doesn't lose connections
             let cur = manager.settings();
             def.api_key = cur.api_key;
@@ -2409,7 +2440,7 @@ fn wire_prefs(app: &AppWindow, view: &Rc<RefCell<View>>) {
             let weak = weak.clone();
             let data_dir = view.borrow().manager.data_dir().to_path_buf();
             tokio::spawn(async move {
-                let text = match sdm_core::tools::update(&data_dir).await {
+                let text = match sluice_core::tools::update(&data_dir).await {
                     Ok(version) => format!("Ready. yt-dlp {version}").into(),
                     Err(e) => format!("Could not update: {e}").into(),
                 };

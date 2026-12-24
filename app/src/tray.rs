@@ -45,7 +45,7 @@ impl Tray {
 
         let icon = Icon::from_resource(1, None).ok()?;
         let tray = TrayIconBuilder::new()
-            .with_tooltip("Seamless Download Manager")
+            .with_tooltip("Sluice")
             .with_icon(icon)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)

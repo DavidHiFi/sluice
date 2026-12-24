@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sdm_core::settings::WindowRect;
+use sluice_core::settings::WindowRect;
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -39,7 +39,7 @@ const WM_SHOWWINDOW: u32 = 0x0018;
 const WM_THEMECHANGED: u32 = 0x031A;
 const WM_DWMCOMPOSITIONCHANGED: u32 = 0x031E;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE: PCWSTR = w!("SeamlessDownloadManager");
+const RUN_VALUE: PCWSTR = w!("Sluice");
 
 /// Stored ABGR accent colour so re-apply on WM_SHOWWINDOW / theme change keeps the user's tint.
 static GLASS_ABGR: AtomicU32 = AtomicU32::new(0x8C1B1111);
@@ -261,7 +261,7 @@ pub struct Instance(#[allow(dead_code)] HANDLE);
 /// `None` when another copy already runs.
 pub fn claim_instance() -> Option<Instance> {
     unsafe {
-        let handle = CreateMutexW(None, true, w!("Local\\SeamlessDownloadManager")).ok()?;
+        let handle = CreateMutexW(None, true, w!("Local\\Sluice")).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return None;
         }

@@ -35,12 +35,8 @@ fn clock(at: &DateTime<Local>) -> String {
     at.format("%-I:%M %P").to_string()
 }
 
-/// "Today 4:05 pm", "Yesterday", "12 Nov", "12 Nov 2025".
-pub fn when(ms: i64) -> String {
-    when_at(ms, &Local::now())
-}
-
-/// Same, against a `now` the caller took once for a whole batch of rows.
+/// "Today 4:05 pm", "Yesterday", "12 Nov", "12 Nov 2025", against a `now` the caller
+/// took once for a whole batch of rows.
 pub fn when_at(ms: i64, now: &DateTime<Local>) -> String {
     let Some(at) = Local.timestamp_millis_opt(ms).single() else { return String::new() };
     let days = now.date_naive().signed_duration_since(at.date_naive()).num_days();
@@ -54,6 +50,7 @@ pub fn when_at(ms: i64, now: &DateTime<Local>) -> String {
 
 /// A search result's date. Plugins usually send epoch seconds (or milliseconds);
 /// some send a ready date string, which is kept as it is.
+#[cfg(test)]
 pub fn search_date(raw: &str) -> String {
     let text = raw.trim();
     search_date_at(text, &Local::now())

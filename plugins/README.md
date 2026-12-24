@@ -1,6 +1,6 @@
 # Search plugins
 
-These are the search plugins shipped inside Seamless Download Manager, so a fresh PC needs no separate qBittorrent search setup. The folder holds the qBittorrent search framework (nova3) and every engine it uses, copied as-is.
+These are the search plugins shipped inside Sluice, so a fresh PC needs no separate qBittorrent search setup. The folder holds the qBittorrent search framework (nova3) and every engine it uses, copied as-is.
 
 | File | Size (bytes) |
 |---|---:|
@@ -55,6 +55,5 @@ These are the search plugins shipped inside Seamless Download Manager, so a fres
 | `engines/torrentdownload.py` | 8,031 |
 | `engines/torrentscsv.py` | 3,452 |
 | `engines/tsukihime.py` | 5,752 |
-| `engines/vimm.py` | 26,959 |
 | `engines/yts.ico` | 1,406 |
 | `engines/yts.py` | 7,555 |

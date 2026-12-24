@@ -50,7 +50,7 @@ fn ping(port: u16) -> bool {
 }
 
 fn start_app() -> Result<()> {
-    let exe = install::data_dir()?.join("bin").join("seamless-download-manager.exe");
+    let exe = install::data_dir()?.join("bin").join("sluice.exe");
     if !exe.exists() {
         bail!("the app is not installed");
     }
@@ -170,7 +170,7 @@ fn main() {
         _ => run_host(),
     };
     if let Err(e) = result {
-        eprintln!("sdm-host: {e}");
+        eprintln!("sluice-host: {e}");
         std::process::exit(1);
     }
 }

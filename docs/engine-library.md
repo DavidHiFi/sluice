@@ -1,13 +1,13 @@
 # The engine library (`seamless_download_core.dll`)
 
 The standalone app links the same Rust download engine directly. This library form lets other Seamless apps host the engine in their own process.
-Built by `crates/sdm-ffi`. 64-bit only. Each GitHub release ships it as
+Built by `crates/sluice-ffi`. 64-bit only. Each GitHub release ships it as
 `seamless_download_core-<version>.dll` next to the installer.
 
 ## C functions
 
 ```c
-int   sdm_start(const wchar_t* data_dir);  // null = %LOCALAPPDATA%\SeamlessDownloadManager
+int   sdm_start(const wchar_t* data_dir);  // null = %LOCALAPPDATA%\Sluice
 char* sdm_call(const char* json_utf8);      // one command in, one reply out
 void  sdm_free(char* reply);                // free every reply from sdm_call / sdm_last_error
 void  sdm_stop(void);                       // pause downloads, close the browser link, let go
@@ -16,7 +16,7 @@ char* sdm_last_error(void);                 // {"error":"..."} after sdm_start r
 
 - `sdm_start` returns 0 when running (a second call is a no-op), 1 when the standalone app
   holds the data folder and would not close within 10 seconds, -1 on failure.
-- The engine and the standalone app share one lock (`Local\SeamlessDownloadManager`), so only
+- The engine and the standalone app share one lock (`Local\Sluice`), so only
   one runs. `sdm_start` asks a running app to close first (its `/v1/exit`), then takes over.
 - `sdm_start` also starts the browser link (the local API the extension talks to), on the
   port in settings.
@@ -75,7 +75,7 @@ Each request is an object with `cmd` plus the fields shown.
 | `search_plugin_remove` | `id` | ok |
 | `search_import_qbt` | | `{plugins_copied, rss_copied, ...}` |
 | `job` | `job` | `{done:false}` or `{done:true, ok, result}` / `{done:true, ok:false, error}` (read once) |
-| `power` | `action` (sleep, hibernate, shutdown, restart) | ok; with `SDM_POWER_DRY_RUN` set, writes `power-dry-run.txt` instead |
+| `power` | `action` (sleep, hibernate, shutdown, restart) | ok; with `SLUICE_POWER_DRY_RUN` set, writes `power-dry-run.txt` instead |
 
 ### Download (as in `list`)
 

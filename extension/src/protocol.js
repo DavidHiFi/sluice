@@ -8,22 +8,22 @@ const PING_MS = 500;
 const CONFIG_MS = 2000;
 const HOST_RETRY_MS = 60000;
 // An add or a handoff changes the app, so it is never raced against a short
-// timer and sent again. Once sdm-host has read one it carries it through on
+// timer and sent again. Once sluice-host has read one it carries it through on
 // its own: up to 10 s to start the app, then its POST (2 s to connect, 10 s
 // to write, 30 s to read the answer; host/src/main.rs and host/src/http.rs).
 // Give a cold start time to finish. A lost reply does not establish whether the app accepted the batch.
 const HOST_MUTATION_MS = 60000;
-// The same read time sdm-host itself gives the app's /add and /v1/handoff.
+// The same read time sluice-host itself gives the app's /add and /v1/handoff.
 const HTTP_MUTATION_MS = 30000;
 
 const MSG = {
-  stopped: 'Seamless is not running. Open it and try again.',
-  noHost: 'The Seamless helper is not installed yet. Open Seamless once so it can set itself up, then try again.',
-  key: 'Seamless refused the key. Clear the key box in the extension settings to use the automatic one.',
-  slow: 'Seamless did not answer in time. Open it and try again.',
+  stopped: 'Sluice is not running. Open it and try again.',
+  noHost: 'The Sluice helper is not installed yet. Open Sluice once so it can set itself up, then try again.',
+  key: 'Sluice refused the key. Clear the key box in the extension settings to use the automatic one.',
+  slow: 'Sluice did not answer in time. Open it and try again.',
   // It has the request, so it may still arrive: sending it again could add it twice.
-  unconfirmed: 'Seamless did not confirm this request. It may still arrive. Check Seamless before trying again.',
-  refused: 'Seamless refused this download.'
+  unconfirmed: 'Sluice did not confirm this request. It may still arrive. Check Sluice before trying again.',
+  refused: 'Sluice refused this download.'
 };
 
 let cached = null;
@@ -164,7 +164,7 @@ export async function status() {
   } catch (error) {
     if (error.kind === 'no-host') return { ok: false, state: 'no-host', error: error.message };
     if (error.kind === 'key') return { ok: false, state: 'key', error: error.message };
-    return { ok: false, state: 'stopped', error: 'Seamless is not running. Open it, or start a download and it opens by itself.' };
+    return { ok: false, state: 'stopped', error: 'Sluice is not running. Open it, or start a download and it opens by itself.' };
   }
 }
 
@@ -188,8 +188,8 @@ export async function test({ port, key } = {}) {
     return { ok: true, message: `Connected on port ${conn.port}${version}.` };
   } catch (error) {
     if (error.kind === 'key') return { ok: false, message: error.message };
-    if (error.kind === 'slow') return { ok: false, message: `Port ${conn.port} did not answer in time. Check that Seamless is running.` };
-    return { ok: false, message: `Nothing answered on port ${conn.port}. Open Seamless, or check the port in its settings.` };
+    if (error.kind === 'slow') return { ok: false, message: `Port ${conn.port} did not answer in time. Check that Sluice is running.` };
+    return { ok: false, message: `Nothing answered on port ${conn.port}. Open Sluice, or check the port in its settings.` };
   }
 }
 

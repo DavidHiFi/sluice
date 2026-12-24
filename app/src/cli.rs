@@ -1,4 +1,4 @@
-//! `seamless-download-manager download add ...` and friends: talks to the running copy over the
+//! `sluice download add ...` and friends: talks to the running copy over the
 //! local link the browser extension uses, starting it quietly when it is not running.
 
 use std::path::Path;
@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 const HELP: &str = "\
-Seamless Download Manager
+Sluice
 
   download add --link <url> [--folder <dir>] [--name <file>] [--start]
                [--queue <name or id>] [--category <name or id>] [--header \"Name: value\"]...
@@ -67,7 +67,7 @@ struct Link {
 
 impl Link {
     fn new(dir: &Path) -> Result<Link, String> {
-        let settings = sdm_core::Settings::load(&dir.join("settings.json")).map_err(|e| format!("Could not read the settings: {e}"))?;
+        let settings = sluice_core::Settings::load(&dir.join("settings.json")).map_err(|e| format!("Could not read the settings: {e}"))?;
         if !settings.api_enabled {
             return Err("The browser link is off in Settings, so the command line cannot reach the app.".into());
         }

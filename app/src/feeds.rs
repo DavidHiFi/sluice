@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use sdm_core::Manager;
-use sdm_core::rss::{self, Rule};
+use sluice_core::Manager;
+use sluice_core::rss::{self, Rule};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{AppWindow, FeedBox, FeedRow, RuleRow, View, toast};

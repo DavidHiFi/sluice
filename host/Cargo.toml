@@ -1,11 +1,11 @@
 [package]
-name = "sdm-host"
+name = "sluice-host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "sdm-host"
+name = "sluice-host"
 path = "src/main.rs"
 
 [dependencies]
