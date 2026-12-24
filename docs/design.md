@@ -2,8 +2,8 @@
 
 An all-Rust Windows download manager, owned end to end: engine, API, native window,
 browser extension. Decisions on 2026-11-22: all-Rust window, our own extension with the
-capture gaps fixed. Public since 0.1.0 (2026-11-23), with the Windhawk mod in Seamless
-Workshop as the main way to run it. Since 0.1.3 it has no import from other apps.
+capture gaps fixed. Public since 0.1.0 (2026-11-23). It is a standalone app.
+Since 0.1.3 it has no import from other apps.
 
 ## Layout
 

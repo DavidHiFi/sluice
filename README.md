@@ -25,7 +25,7 @@
 
 <br><br>
 
-<p>A download manager for Windows with many connections per file, queues, video and torrent support, and its own browser extension. It also comes as a Windhawk mod.</p>
+<p>A download manager for Windows with many connections per file, queues, video and torrent support, and its own browser extension.</p>
 
 <p>
 <a href="https://github.com/DavidHiFi/sluice/releases/latest"><img src="https://img.shields.io/badge/download-latest%20release-a6e3a1?style=for-the-badge&colorA=313244&logo=github&logoColor=cdd6f4" alt="Download the latest release" height="40"></a>

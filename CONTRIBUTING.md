@@ -11,8 +11,6 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 - the link that failed, if you can share it
 - a screenshot of the download's details or the error
 
-For the Windhawk mod, say so, and add your Windhawk version.
-
 ## Suggesting a feature
 
 Open an issue that describes what you want to do and why. A screenshot or a mock-up helps.
@@ -29,7 +27,7 @@ Open an issue that describes what you want to do and why. A screenshot or a mock
    ```
 4. Keep each pull request to one change, and say in the description how you tested it.
 
-The window is Slint (`app/ui`) and follows the Catppuccin Mocha colours in `app/ui/theme.slint`. Use those colours, never new ones. The engine library's commands are listed in `docs/engine-library.md`; change that file when you change them, because the Windhawk mod depends on it.
+The window is Slint (`app/ui`) and follows the Catppuccin Mocha colours in `app/ui/theme.slint`. Use those colours, never new ones. The engine library's commands are listed in `docs/engine-library.md`. Change that file when you change the commands.
 
 ## License
 

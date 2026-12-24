@@ -25,7 +25,7 @@ const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("Sluice");
 const UNINSTALL_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Sluice");
 
-/// True while the app or the Windhawk mod's engine holds the shared lock.
+/// True while a running copy holds the shared lock.
 pub fn instance_running() -> bool {
     unsafe {
         match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, INSTANCE) {

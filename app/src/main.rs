@@ -327,7 +327,7 @@ fn listen(manager: &Arc<Manager>, shared: Arc<Shared>, weak: slint::Weak<AppWind
                 Ok(ManagerEvent::Done { ok, .. }) => {
                     extras::play_done(&manager.settings(), ok);
                 }
-                // The pop-ups belong to the Windhawk mod. This window shows the same news in its list.
+                // A notice only marks the list dirty. The window shows it in the list.
                 Ok(ManagerEvent::Notice(_)) => {
                     shared.dirty.fetch_or(LIST_DIRTY, Ordering::SeqCst);
                 }

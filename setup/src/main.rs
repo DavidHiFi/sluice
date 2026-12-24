@@ -254,7 +254,7 @@ fn uninstall(c: Choices, report: Report) -> Result<()> {
     report("Removing the app", 0.7);
     remove_with_retries(&bin)?;
     if c.delete_data {
-        // The Windhawk mod keeps its engine in `engine`; it may be loaded, and it is not ours.
+        // Old installs may still have an `engine` folder here. This installer does not own it.
         let dir = data_dir();
         if let Ok(entries) = fs::read_dir(&dir) {
             for e in entries.flatten() {
@@ -273,7 +273,7 @@ fn uninstall(c: Choices, report: Report) -> Result<()> {
     Ok(())
 }
 
-/// Asks a running app (or the Windhawk mod's engine) to close, then waits for it to let go.
+/// Asks a running copy to close, then waits for it to let go.
 /// True when something was running.
 fn stop_running_copy() -> bool {
     if !sys::instance_running() {

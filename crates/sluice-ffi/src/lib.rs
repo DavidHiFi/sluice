@@ -1,4 +1,4 @@
-//! The download engine as a library, for the Sluice Windhawk mod.
+//! The download engine as a library, for other programs that host it.
 //!
 //! Four C functions. `sdm_start` opens the data folder and starts the engine and the browser
 //! link. `sdm_call` takes one JSON command and returns one JSON reply, which the caller frees
