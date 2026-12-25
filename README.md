@@ -40,13 +40,13 @@
 
 ## Install
 
-1. Download `sluice-setup.exe` from the latest release and run it.
+1. Download the installer from the latest release and run it. The file ends in `setup.exe`.
 2. Pick what you want (start with Windows, Start menu, connect your browsers) and press **Install**. It installs for your account only, so it needs no admin rights.
-3. Add the browser extension from the same release. Chromium browsers: unzip `sluice-chromium.zip`, open the extensions page, turn on developer mode and choose **Load unpacked**. Zen and Firefox: open `sluice.xpi`.
+3. Add the browser extension from the same release. Chromium browsers: unzip the zip whose name starts with `extension-chromium`, open the extensions page, turn on developer mode and choose **Load unpacked**. Zen and Firefox: open the `.xpi` on that release.
 
-To update, run the newer installer. To remove it, use Settings > Apps, or run the installer again and press Remove. Your downloaded files always stay.
+The app looks for a newer version itself, from About. Get it downloads the installer and starts it. To remove the app, use Settings > Apps, or run the installer again and press Remove. Your downloaded files always stay.
 
-Made by [Seamless Workshop](https://github.com/DavidHiFi/seamless-workshop). It is a standalone app, not a Windhawk mod: it runs in your tray and starts with Windows when you turn that on.
+It is a standalone app. It runs in your tray and starts with Windows when you turn that on.
 
 ## Features
 

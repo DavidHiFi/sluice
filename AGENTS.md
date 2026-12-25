@@ -1,6 +1,6 @@
 # Sluice
 
-A standalone Rust download manager app (not a Windhawk mod) with a built-in torrent client and torrent search, made by Seamless Workshop. The Slint app is `app\`, the shared engine is `crates\`, the browser link and installer helper is `host\`, the installer is `setup\`.
+A standalone Rust download manager app with a built-in torrent client and torrent search. The Slint app is `app\`, the shared engine is `crates\`, the browser link and installer helper is `host\`, the installer is `setup\`.
 
 ## Live files
 

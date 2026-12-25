@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use sluice_core::checksum::{self, HashKind};
@@ -21,6 +22,14 @@ thread_local! {
     static SUM_PATH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static SUM_GEN: Cell<u64> = const { Cell::new(0) };
 }
+
+#[derive(Clone)]
+struct UpdateOffer {
+    asset_url: String,
+    sum_url: String,
+}
+
+static OFFER: Mutex<Option<UpdateOffer>> = Mutex::new(None);
 
 /// A toast from a callback that has only the window, run on the window thread.
 pub fn toast(app: &AppWindow, text: impl Into<SharedString>, tone: i32) {
@@ -60,6 +69,14 @@ pub fn wire(app: &AppWindow, view: &Rc<RefCell<View>>) {
         app.global::<Update>().on_check(move || {
             if let Some(app) = weak.upgrade() {
                 check_update(&app);
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        app.global::<Update>().on_install(move || {
+            if let Some(app) = weak.upgrade() {
+                install_update(&app);
             }
         });
     }
@@ -443,28 +460,120 @@ fn check_update(app: &AppWindow) {
         let _ = weak.upgrade_in_event_loop(move |app| {
             let u = app.global::<Update>();
             u.set_checking(false);
-            let (text, tone, url) = match result {
-                Ok(Some((tag, url))) if is_newer(&tag, env!("CARGO_PKG_VERSION")) => {
-                    (format!("Version {} is out.", tag.trim_start_matches(['v', 'V'])), 2, url)
-                }
-                Ok(Some(_)) => ("You have the newest version.".to_string(), 1, String::new()),
-                Ok(None) => ("No public release yet.".to_string(), 0, String::new()),
-                Err(e) => (format!("Could not check: {e}"), 4, String::new()),
+            let (text, tone, offer) = match result {
+                Ok(Some(release)) if is_newer(&release.tag, env!("CARGO_PKG_VERSION")) => match release.offer() {
+                    Some(offer) => (format!("Version {} is out.", release.shown()), 2, Some(offer)),
+                    None => (format!("Version {} is out, but its installer is missing.", release.shown()), 4, None),
+                },
+                Ok(Some(_)) => ("You have the newest version.".to_string(), 1, None),
+                Ok(None) => ("No public release yet.".to_string(), 0, None),
+                Err(e) => (format!("Could not check: {e}"), 4, None),
             };
-            u.set_has_update(!url.is_empty());
-            u.set_url(url.into());
+            if let Ok(mut slot) = OFFER.lock() {
+                *slot = offer;
+            }
+            u.set_has_update(OFFER.lock().ok().and_then(|slot| slot.clone()).is_some());
+            u.set_url(String::new().into());
             u.set_status(text.into());
             u.set_tone(tone);
         });
     });
 }
 
-async fn latest_release() -> Result<Option<(String, String)>, String> {
-    let client = reqwest::Client::builder()
-        .user_agent("Sluice")
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
+fn install_update(app: &AppWindow) {
+    let Some(offer) = OFFER.lock().ok().and_then(|slot| slot.clone()) else {
+        return;
+    };
+    let u = app.global::<Update>();
+    if u.get_checking() {
+        return;
+    }
+    u.set_checking(true);
+    u.set_tone(0);
+    u.set_status("Downloading the installer".into());
+    let weak = app.as_weak();
+    tokio::spawn(async move {
+        let result = fetch_installer(&offer).await;
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            let u = app.global::<Update>();
+            u.set_checking(false);
+            match result {
+                Ok(path) => {
+                    u.set_status("Starting the installer. Your downloads stay where they are.".into());
+                    u.set_tone(2);
+                    crate::win::shell_open(&path.display().to_string());
+                }
+                Err(e) => {
+                    u.set_status(e.into());
+                    u.set_tone(4);
+                }
+            }
+        });
+    });
+}
+
+struct ListedRelease {
+    tag: String,
+    files: Vec<(String, String)>,
+}
+
+impl ListedRelease {
+    fn shown(&self) -> &str {
+        self.tag.trim_start_matches(['v', 'V'])
+    }
+
+    fn offer(&self) -> Option<UpdateOffer> {
+        let (name, sum) = pick_setup(self.files.iter().map(|(name, _)| name.as_str()))?;
+        let asset_url = self.files.iter().find(|(n, _)| n == name)?.1.clone();
+        let sum_url = sum.and_then(|sum| self.files.iter().find(|(n, _)| n == sum).map(|(_, url)| url.clone())).unwrap_or_default();
+        Some(UpdateOffer { asset_url, sum_url })
+    }
+}
+
+/// The installer to fetch, then its checksum file when the release has one.
+/// Today's release still uses the old file name. A newer one may use the new name.
+pub fn pick_setup<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<(&'a str, Option<&'a str>)> {
+    let names: Vec<&str> = names.into_iter().collect();
+    let setup = ["sluice-setup.exe", "seamless-download-manager-setup.exe"]
+        .into_iter()
+        .find_map(|want| names.iter().copied().find(|name| name.eq_ignore_ascii_case(want)))?;
+    let sidecar_name = format!("{setup}.sha256");
+    let sidecar = names.iter().copied().find(|name| name.eq_ignore_ascii_case(&sidecar_name));
+    Some((setup, sidecar))
+}
+
+/// The hex from a checksum file, matched to this installer when the line names a file.
+pub fn sha256_for(text: &str, file_name: &str) -> Option<String> {
+    let mut lone = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let hex = parts.next().unwrap_or_default().trim_start_matches("SHA256:");
+        if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        match parts.next() {
+            Some(name) if name.trim_start_matches('*').eq_ignore_ascii_case(file_name) => return Some(hex.to_ascii_lowercase()),
+            None if lone.is_none() => lone = Some(hex.to_ascii_lowercase()),
+            _ => {}
+        }
+    }
+    lone
+}
+
+fn trusted_asset(url: &str) -> bool {
+    url.starts_with("https://github.com/DavidHiFi/sluice/releases/download/")
+}
+
+fn trusted_host(host: Option<&str>) -> bool {
+    matches!(host, Some(host) if host == "github.com" || host.ends_with(".githubusercontent.com"))
+}
+
+async fn latest_release() -> Result<Option<ListedRelease>, String> {
+    let client = github_client()?;
     let resp = client
         .get(RELEASES)
         .header("Accept", "application/vnd.github+json")
@@ -478,9 +587,85 @@ async fn latest_release() -> Result<Option<(String, String)>, String> {
         return Err(format!("GitHub answered {}", resp.status().as_u16()));
     }
     let v: serde_json::Value = resp.json().await.map_err(|_| "GitHub sent something unexpected".to_string())?;
+    Ok(release_from(&v))
+}
+
+fn release_from(v: &serde_json::Value) -> Option<ListedRelease> {
     let tag = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or_default().to_string();
-    let url = v.get("html_url").and_then(|t| t.as_str()).unwrap_or_default().to_string();
-    Ok(Some((tag, url)))
+    if tag.is_empty() {
+        return None;
+    }
+    let files = v
+        .get("assets")
+        .and_then(|a| a.as_array())
+        .map(|assets| {
+            assets
+                .iter()
+                .filter_map(|asset| {
+                    let name = asset.get("name").and_then(|n| n.as_str())?.to_string();
+                    let url = asset.get("browser_download_url").and_then(|n| n.as_str())?.to_string();
+                    trusted_asset(&url).then_some((name, url))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ListedRelease { tag, files })
+}
+
+fn github_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder().user_agent("Sluice").timeout(Duration::from_secs(60)).redirect(reqwest::redirect::Policy::limited(5)).build().map_err(|e| e.to_string())
+}
+
+const INSTALLER_CAP: u64 = 250 * 1024 * 1024;
+
+async fn fetch_installer(offer: &UpdateOffer) -> Result<PathBuf, String> {
+    if offer.sum_url.is_empty() {
+        return Err("This release has no checksum for the installer.".into());
+    }
+    if !trusted_asset(&offer.asset_url) || !trusted_asset(&offer.sum_url) {
+        return Err("The download link is not from this project's releases.".into());
+    }
+    let name = offer.asset_url.rsplit('/').next().filter(|n| !n.is_empty()).ok_or("The installer has no file name.")?;
+    let client = github_client()?;
+    let bytes = download_capped(&client, &offer.asset_url, INSTALLER_CAP).await?;
+    let listed = download_capped(&client, &offer.sum_url, 64 * 1024).await?;
+    let listed = String::from_utf8(listed).map_err(|_| "The checksum file is not text.".to_string())?;
+    let expected = sha256_for(&listed, name).ok_or("The checksum file does not name this installer.")?;
+    let dir = std::env::temp_dir().join("sluice-update");
+    std::fs::create_dir_all(&dir).map_err(|_| "Could not make a folder for the installer.".to_string())?;
+    let path = dir.join(name);
+    let part = dir.join(format!("{name}.part"));
+    std::fs::write(&part, &bytes).map_err(|_| "Could not save the installer.".to_string())?;
+    let got = tokio::task::spawn_blocking({
+        let part = part.clone();
+        move || checksum::hash_file(HashKind::Sha256, &part).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| "Could not check the installer.".to_string())??;
+    if !got.eq_ignore_ascii_case(&expected) {
+        let _ = std::fs::remove_file(&part);
+        return Err("The installer does not match its checksum. It was not started.".into());
+    }
+    std::fs::rename(&part, &path).map_err(|_| "Could not save the installer.".to_string())?;
+    Ok(path)
+}
+
+async fn download_capped(client: &reqwest::Client, url: &str, cap: u64) -> Result<Vec<u8>, String> {
+    let resp = client.get(url).send().await.map_err(|_| "The download did not start".to_string())?;
+    if !trusted_host(resp.url().host_str()) {
+        return Err("The download was sent somewhere unexpected.".into());
+    }
+    if !resp.status().is_success() {
+        return Err(format!("The download answered {}", resp.status().as_u16()));
+    }
+    if resp.content_length().unwrap_or(0) > cap {
+        return Err("The file is larger than expected.".into());
+    }
+    let bytes = resp.bytes().await.map_err(|_| "The download stopped early".to_string())?;
+    if bytes.len() as u64 > cap {
+        return Err("The file is larger than expected.".into());
+    }
+    Ok(bytes.to_vec())
 }
 
 // ---------- checking a finished file ----------
@@ -772,6 +957,43 @@ mod tests {
         assert!(!is_newer("1.0.9", "1.1.0"));
         assert!(!is_newer("nightly", "0.1.0"));
         assert!(is_newer("v0.2.0-beta", "0.1.0"));
+    }
+
+    #[test]
+    fn installer_pick_keeps_the_old_file_and_prefers_the_new_name() {
+        let old = ["extension-chromium.zip", "seamless-download-manager-setup.exe", "seamless-download-manager-setup.exe.sha256"];
+        assert_eq!(pick_setup(old), Some(("seamless-download-manager-setup.exe", Some("seamless-download-manager-setup.exe.sha256"))));
+        let both = ["sluice-setup.exe", "sluice-setup.exe.sha256", "seamless-download-manager-setup.exe"];
+        assert_eq!(pick_setup(both), Some(("sluice-setup.exe", Some("sluice-setup.exe.sha256"))));
+        assert_eq!(pick_setup(["notes.txt"]), None);
+        assert_eq!(pick_setup(["sluice-setup.exe"]), Some(("sluice-setup.exe", None)));
+    }
+
+    #[test]
+    fn checksum_line_matches_the_installer_name() {
+        let text = "aaaa\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  other.exe\nfedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *sluice-setup.exe\n";
+        assert_eq!(sha256_for(text, "sluice-setup.exe").as_deref(), Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"));
+        assert_eq!(sha256_for("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", "sluice-setup.exe").as_deref(), Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
+        assert_eq!(sha256_for("nope", "sluice-setup.exe"), None);
+    }
+
+    #[test]
+    fn release_json_keeps_only_this_projects_files() {
+        let v = serde_json::json!({
+            "tag_name": "v0.2.0",
+            "html_url": "https://github.com/DavidHiFi/sluice/releases/tag/v0.2.0",
+            "assets": [
+                {"name": "seamless-download-manager-setup.exe", "browser_download_url": "https://github.com/DavidHiFi/sluice/releases/download/v0.2.0/seamless-download-manager-setup.exe"},
+                {"name": "seamless-download-manager-setup.exe.sha256", "browser_download_url": "https://github.com/DavidHiFi/sluice/releases/download/v0.2.0/seamless-download-manager-setup.exe.sha256"},
+                {"name": "evil.exe", "browser_download_url": "https://example.com/evil.exe"}
+            ]
+        });
+        let release = release_from(&v).unwrap();
+        let offer = release.offer().unwrap();
+        assert!(offer.asset_url.ends_with("seamless-download-manager-setup.exe"));
+        assert!(offer.sum_url.ends_with(".sha256"));
+        assert!(trusted_asset(&offer.asset_url));
+        assert!(!trusted_asset("https://example.com/sluice-setup.exe"));
     }
 
     #[test]

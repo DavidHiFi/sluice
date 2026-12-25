@@ -283,6 +283,7 @@ export global Update {
     in property <bool> has-update;
     in property <string> url;
     callback check();
+    callback install();
 }
 
 // Checking a finished file against the value a site lists.
@@ -2958,7 +2959,7 @@ component AboutPage inherits Rectangle {
                             wrap: word-wrap;
                             horizontal-stretch: 1;
                         }
-                        if Update.has-update: Button { text: "Get it"; icon: Glyph.download; primary: true; clicked => { Ui.open-url(Update.url); } }
+                        if Update.has-update: Button { text: "Get it"; icon: Glyph.download; primary: true; enabled: !Update.checking; clicked => { Update.install(); } }
                         Button { text: "Check for updates"; icon: Glyph.refresh; enabled: !Update.checking; clicked => { Update.check(); } }
                     }
                 }
