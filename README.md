@@ -44,9 +44,15 @@
 2. Pick what you want (start with Windows, Start menu, connect your browsers) and press **Install**. It installs for your account only, so it needs no admin rights.
 3. Add the browser extension from the same release. Chromium browsers: unzip the zip whose name starts with `extension-chromium`, open the extensions page, turn on developer mode and choose **Load unpacked**. Zen and Firefox: open the `.xpi` on that release.
 
-The app looks for a newer version itself, from About. Get it downloads the installer and starts it. To remove the app, use Settings > Apps, or run the installer again and press Remove. Your downloaded files always stay.
+**Updates**
 
-It is a standalone app. It runs in your tray and starts with Windows when you turn that on.
+Open **About** and select **Check for updates**. If a newer version is available, select **Get it** to download and start the installer.
+
+**Removal**
+
+Open **Settings > Apps > Installed apps** in Windows, find Sluice and choose **Uninstall**. Leave the option to delete app data unticked if you want to keep your settings.
+
+Sluice runs in the system tray. You can choose whether it starts with Windows.
 
 ## Features
 
@@ -162,7 +168,7 @@ The video helpers that ship with the app: [yt-dlp](https://github.com/yt-dlp/yt-
 
 ## Disclaimers
 
-Most of the code was written with AI coding agents (Claude Code, Codex and OpenCode), with me steering and testing. The app talks to the internet only to download what you add and, when you press **Check for updates**, to read this repo's latest release. It sends nothing else.
+Most of the code was written with AI coding agents (Claude Code, Codex and OpenCode), with me steering and testing. Sluice connects to download sites, search providers and torrent peers when you use those features. It checks GitHub for new releases.
 
 <div align="center">
 
