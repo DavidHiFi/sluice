@@ -193,7 +193,14 @@ unsafe fn set_dword(key: HKEY, name: &str, value: u32) -> Result<()> {
 pub fn set_autostart(exe: Option<&Path>) -> Result<()> {
     unsafe {
         let mut key = HKEY::default();
-        RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_SET_VALUE, &mut key).ok().context("could not open the startup list")?;
+        if exe.is_some() {
+            RegCreateKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut key, None)
+                .ok().context("could not create the startup list")?;
+        } else {
+            let status = RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_SET_VALUE, &mut key);
+            if status == ERROR_FILE_NOT_FOUND { return Ok(()); }
+            status.ok().context("could not open the startup list")?;
+        }
         let result = match exe {
             Some(exe) => set_sz(key, "Sluice", &format!("\"{}\" --background", exe.display())),
             None => {

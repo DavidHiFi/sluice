@@ -15,8 +15,16 @@ function Invoke-CheckedProgram([string]$Path, [string[]]$Arguments) {
 $setup = (Resolve-Path ./dist/sluice-setup.exe).Path
 $app = "$dir/bin/sluice.exe"
 $marker = "$dir/keep.txt"
+$magnet = 'HKCU:\Software\Classes\magnet\shell\open\command'
+if (Test-Path $magnet) { throw 'A clean test profile is required.' }
+New-Item -Path $magnet -Force | Out-Null
+Set-Item -Path $magnet -Value 'Existing handler'
 foreach ($pass in 1, 2) {
     Invoke-CheckedProgram $setup @('--silent','--no-autostart')
+    if ((Get-Item $magnet).GetValue('') -ne 'Existing handler') { throw 'Changed the magnet app.' }
+    if (!(Test-Path 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.seamless.download_manager')) {
+        throw 'The Edge browser helper was not registered.'
+    }
     foreach ($file in 'sluice.exe','sluice-host.exe') {
         if ((Get-FileHash "$dir/bin/$file").Hash -ne (Get-FileHash "target/release/$file").Hash) {
             throw "Installed $file differs from the release build."
@@ -39,6 +47,11 @@ try {
 } finally {
     if (!$process.HasExited) { $process.Kill($true) }
 }
+Set-Item -Path $magnet -Value 'New handler'
 Invoke-CheckedProgram "$dir/bin/uninstall.exe" @('--silent','--uninstall')
 if ((Test-Path $app) -or (Get-Content $marker) -ne 'keep') { throw 'Removal did not keep user data or left the app behind.' }
-Write-Output 'Both payloads matched. Clean install, upgrade, launch and removal passed.'
+if ((Get-Item $magnet).GetValue('') -ne 'New handler') { throw 'Removed another magnet app.' }
+if (Test-Path 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.seamless.download_manager') {
+    throw 'Left the Edge registration behind.'
+}
+Write-Output 'Both payloads matched. Install, reinstall, launch, magnet settings and removal passed.'
