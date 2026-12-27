@@ -89,6 +89,8 @@ try {
 }
 ```
 
+The scan table covers the installer, both browser extensions and the two original checksum files. GitHub adds `SHA256SUMS.txt` afterwards as a copy of the five checksums. The table does not include that list or the source archives.
+
 A match means the file agrees with the published checksum. It does not prove who made it. If the check fails, leave the file closed and download both files again from the same release.
 
 ## Choose an update channel

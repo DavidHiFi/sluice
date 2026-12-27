@@ -98,7 +98,7 @@ jobs:
             text='This is a preview. For everyday use, download Stable instead.'
           fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" "${options[@]}" \
-            --notes "$text [Setup guide](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/setup.md)" \
+            --notes "$text [Setup guide](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/setup.md). GitHub adds SHA256SUMS.txt after scanning the five files in the table. The scan excludes that list and the source archives." \
             sluice-setup.exe sluice-setup.exe.sha256 extension-chromium.zip sluice.xpi SHA256SUMS
 
   scan:
