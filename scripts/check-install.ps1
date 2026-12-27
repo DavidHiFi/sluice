@@ -34,6 +34,7 @@ foreach ($pass in 1, 2) {
     elseif ((Get-Content $marker) -ne 'keep') { throw 'Reinstall lost user data.' }
 }
 $env:SLINT_BACKEND = 'winit-software'
+$env:SLINT_SCALE_FACTOR = '0.85'
 $process = Start-Process -FilePath $app -ArgumentList '--background' -WindowStyle Hidden -PassThru
 try {
     Start-Sleep -Seconds 7

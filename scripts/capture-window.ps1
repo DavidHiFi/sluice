@@ -17,9 +17,16 @@ using System.Runtime.InteropServices;
 public static class Capture {
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT rect);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int height, bool repaint);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
     public struct RECT { public int left, top, right, bottom; }
 }
 "@
+# Keep the whole client area inside the small hosted desktop.
+$width = [Math]::Min(1240, [Capture]::GetSystemMetrics(0) - 24)
+$height = [Math]::Min(748, [Capture]::GetSystemMetrics(1) - 52)
+[Capture]::MoveWindow($window, 2, 2, $width, $height, $true) | Out-Null
+Start-Sleep -Seconds 2
 $rect = New-Object Capture+RECT
 if (![Capture]::GetClientRect($window, [ref]$rect)) { return }
 $image = [Drawing.Bitmap]::new($rect.right,$rect.bottom)
