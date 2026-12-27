@@ -1,0 +1,112 @@
+name: Stable and Nightly
+on:
+  push:
+    tags: ['v*.*.*']
+  schedule:
+    - cron: '17 18 * * *'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel
+        type: choice
+        options: [nightly, stable]
+        required: true
+
+permissions:
+  contents: read
+concurrency:
+  group: sluice-publish
+  cancel-in-progress: false
+
+jobs:
+  select:
+    if: (github.event_name == 'push' && !contains(github.ref_name, '-')) || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.choose.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Skip duplicate releases and unchanged previews
+        id: choose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ github.event_name == 'push' && 'stable' || inputs.channel || 'nightly' }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\([0-9.]*\)"$/v\1/p' Cargo.toml)
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$CHANNEL" == stable ]]; then
+            git merge-base --is-ancestor HEAD origin/main
+            if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+              [[ "$version" == "$GITHUB_REF_NAME" ]]
+            fi
+            if git show-ref --quiet --verify "refs/tags/$version"; then
+              [[ "$(git rev-list -1 "$version")" == "$GITHUB_SHA" ]]
+            fi
+            if gh release view "$version" >/dev/null 2>&1; then
+              echo "This version already has a release."
+              exit 0
+            fi
+          else
+            last=$(git tag -l 'v*-nightly.*' --sort=-version:refname | sed -n '1p')
+            if [[ -n "$last" ]] && git diff --quiet "$last" HEAD -- Cargo.toml Cargo.lock app crates extension plugins host setup scripts; then
+              echo "No changes to the last preview."
+              exit 0
+            fi
+          fi
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: select
+    if: needs.select.outputs.channel != ''
+    uses: ./.github/workflows/check.yml
+
+  build:
+    needs: select
+    if: needs.select.outputs.channel != ''
+    uses: ./.github/workflows/package.yml
+    with:
+      channel: ${{ needs.select.outputs.channel }}
+
+  publish:
+    needs: [select, test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-${{ needs.select.outputs.channel }}
+          path: dist
+      - name: Publish the tested files
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          CHANNEL: ${{ needs.select.outputs.channel }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          sha256sum -c sluice-setup.exe.sha256
+          options=(--latest --title "Sluice ${TAG#v}")
+          text='Install sluice-setup.exe for Windows. The browser extensions are optional.'
+          if [[ "$CHANNEL" == nightly ]]; then
+            options=(--prerelease --latest=false --title "Sluice Nightly ${TAG#v}")
+            text='This is a preview. For everyday use, download Stable instead.'
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" "${options[@]}" \
+            --notes "$text [Setup guide](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/setup.md)" \
+            sluice-setup.exe sluice-setup.exe.sha256 extension-chromium.zip sluice.xpi SHA256SUMS
+
+  scan:
+    needs: [build, publish]
+    permissions:
+      contents: write
+    uses: DavidHiFi/.github/.github/workflows/release-scan.yml@main
+    with:
+      tag: ${{ needs.build.outputs.tag }}
+    secrets:
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}

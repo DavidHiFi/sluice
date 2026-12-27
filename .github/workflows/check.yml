@@ -17,7 +17,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       SLUICE_POWER_DRY_RUN: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -29,3 +29,8 @@ jobs:
           node --test extension/tests/*.test.*
       - name: Test the app, installer and engine
         run: cargo test --locked --workspace --no-fail-fast
+      - name: Transfer a file over loopback
+        run: cargo test --locked -p sluice-core --lib downloads_from_a_local_server -- --ignored
+      - name: Verify the optional video helper pack and run its version check
+        if: github.event_name != 'pull_request'
+        run: cargo test --locked -p sluice-core --test tools_live -- --ignored --nocapture

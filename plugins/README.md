@@ -1,59 +1,44 @@
-# Search plugins
+# Search credits
 
-These are the search plugins shipped inside Sluice, so a fresh PC needs no separate qBittorrent search setup. The folder holds the qBittorrent search framework (nova3) and every engine it uses, copied as-is.
+Sluice uses [qBittorrent's Nova search framework](https://github.com/qbittorrent/qBittorrent/tree/master/src/searchengine/nova3) and the [community plugin format](https://github.com/qbittorrent/search-plugins). You do not need to install qBittorrent.
 
-| File | Size (bytes) |
-|---|---:|
-| `__init__.py` | 0 |
-| `helpers.py` | 7,055 |
-| `nova2.py` | 9,886 |
-| `nova2dl.py` | 2,722 |
-| `novaprinter.py` | 5,129 |
-| `socks.py` | 32,679 |
-| `tracker_scrape.py` | 6,808 |
-| `engines/__init__.py` | 0 |
-| `engines/academictorrents.ico` | 1,150 |
-| `engines/academictorrents.py` | 4,199 |
-| `engines/acgrip.ico` | 5,430 |
-| `engines/acgrip.py` | 10,222 |
-| `engines/animetosho.ico` | 3,382 |
-| `engines/animetosho.py` | 2,623 |
-| `engines/bitsearch.py` | 9,909 |
-| `engines/dmhy.ico` | 3,638 |
-| `engines/dmhy.py` | 7,407 |
-| `engines/dodi_repacks.ico` | 1,655 |
-| `engines/dodi_repacks.py` | 4,535 |
-| `engines/fitgirl_repacks.ico` | 1,150 |
-| `engines/fitgirl_repacks.py` | 4,535 |
-| `engines/internetarchive.py` | 5,432 |
-| `engines/jackett.ico` | 105,097 |
-| `engines/jackett.json` | 140 |
-| `engines/jackett.py` | 12,328 |
-| `engines/limetorrents.ico` | 1,150 |
-| `engines/limetorrents.py` | 5,651 |
-| `engines/mikanani.ico` | 32,038 |
-| `engines/mikanani.py` | 6,480 |
-| `engines/nekobt.py` | 4,064 |
-| `engines/nyaasi.py` | 7,143 |
-| `engines/onlinefix.ico` | 15,086 |
-| `engines/onlinefix.py` | 2,718 |
-| `engines/piratebay.ico` | 824 |
-| `engines/piratebay.py` | 6,031 |
-| `engines/pirateiro.py` | 4,463 |
-| `engines/prowlarr.ico` | 15,086 |
-| `engines/prowlarr.json` | 210 |
-| `engines/prowlarr.py` | 14,784 |
-| `engines/rutor.ico` | 894 |
-| `engines/rutor.json` | 196 |
-| `engines/rutor.py` | 12,150 |
-| `engines/sktorrent.ico` | 1,150 |
-| `engines/sktorrent.py` | 2,150 |
-| `engines/snowfl.ico` | 3,774 |
-| `engines/snowfl.py` | 7,048 |
-| `engines/subsplease.ico` | 1,150 |
-| `engines/subsplease.py` | 1,760 |
-| `engines/torrentdownload.py` | 8,031 |
-| `engines/torrentscsv.py` | 3,452 |
-| `engines/tsukihime.py` | 5,752 |
-| `engines/yts.ico` | 1,406 |
-| `engines/yts.py` | 7,555 |
+Fabien Devaux, Christophe Dumez, Vladimir Golovnev and contributors wrote the framework. [PySocks](https://github.com/Anorov/PySocks) by Dan-Haim handles proxies. Their notices stay with the scripts. Sluice adds tracker and site list helpers.
+
+[Set up Prowlarr or Jackett](../docs/setup.md#search-with-prowlarr) to use your own indexers without Python. For other sources, install Python 3 and choose the plugins you trust. Plugins run code on your computer.
+
+## Included in the installer
+
+Each link opens the source and its licence notice. The [GPL text](nova3/COPYING-GPL-3.0.txt) ships alongside the scripts. Each plugin runs separately from Sluice and keeps its own licence.
+
+| Plugin | Authors and contributors | Terms |
+|---|---|---|
+| [ACG.RIP](nova3/engines/acgrip.py) | nishizhen and Yun | GPL-3.0 or later |
+| [Anime Tosho](nova3/engines/animetosho.py) | ALAA_BRAHIM and phlexis96 | GPL-3.0 or later |
+| [Bitsearch](nova3/engines/bitsearch.py) | BurningMop | MIT |
+| [Mikanani](nova3/engines/mikanani.py) | Yun | GPL-3.0 or later |
+| [Nyaa](nova3/engines/nyaasi.py) | Joost Bremmer | GPL-3.0 or later |
+| [Pirate Bay](nova3/engines/piratebay.py) | Fabien Devaux, Christophe Dumez, Arthur and Diego de las Heras | BSD |
+| [Torrents.csv](nova3/engines/torrentscsv.py) | Dessalines | BSD |
+| [Tsukihime](nova3/engines/tsukihime.py) | dominc8 | MIT |
+
+## Other source files
+
+The [engine folder](nova3/engines) includes earlier community contributions. These scripts lack clear redistribution terms in their headers, so new installers leave them out. Existing user plugins stay in place. The bundled app reads Prowlarr and Jackett settings directly.
+
+| Engine script | Credit in source |
+|---|---|
+| academictorrents | LightDestory and achernet |
+| dmhy | No author in header |
+| dodi_repacks and fitgirl_repacks | Bioux |
+| internetarchive | OyunErbabi |
+| jackett | Diego de las Heras with ukharley, hannsen and Alexander Georgievskiy |
+| limetorrents | Lima66 and Diego de las Heras |
+| nekobt | tolotp |
+| onlinefix | caiocinel and Bioux1 |
+| pirateiro and torrentdownload | LightDestory and YoWhatupGee |
+| prowlarr | anon0mis, based on the Jackett plugin above |
+| rutor | imDMG |
+| sktorrent | Header links to Ashalda |
+| snowfl | Header links to ChocoTonic/snowfl |
+| subsplease | PlutoMonkey |
+| yts | Lyra Aranha |

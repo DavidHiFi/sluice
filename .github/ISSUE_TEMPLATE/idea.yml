@@ -1,0 +1,14 @@
+name: Suggest a change
+description: Tell us what you want to do with Sluice.
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: Tell us where you get stuck. Leave out private links and sign-in details.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would make it easier?

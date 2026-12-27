@@ -1,13 +1,15 @@
 <div align="center">
 
+<img src="app/assets/icon-128.png" width="100" alt="Sluice icon">
+
 # Sluice
 
-**A fast download manager for Windows, written in Rust, with its own browser extension.**
+**Download files, videos and torrents in one Windows app.**
 
 <h6>
   <a href="#install">Install</a>
   ·
-  <a href="#features">Features</a>
+  <a href="docs/setup.md">Setup guides</a>
   ·
   <a href="https://github.com/DavidHiFi/sluice/releases">Releases</a>
 </h6>
@@ -25,51 +27,52 @@
 
 <br><br>
 
-<p>A download manager for Windows with many connections per file, queues, video and torrent support, and its own browser extension.</p>
+<p>Paste a link or send it from your browser. Pause a download, set a speed limit or queue large files for later.</p>
 
 <p>
 <a href="https://github.com/DavidHiFi/sluice/releases/latest"><img src="https://img.shields.io/badge/download-latest%20release-a6e3a1?style=for-the-badge&colorA=313244&logo=github&logoColor=cdd6f4" alt="Download the latest release" height="40"></a>
-<a href="https://discord.gg/PETWgTfS9x"><img src="https://img.shields.io/badge/join%20the%20discord-HaloCord-b4befe?style=for-the-badge&colorA=313244&logo=discord&logoColor=cdd6f4" alt="Join the Discord server" height="40"></a>
+<a href="https://discord.gg/PETWgTfS9x"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdiscord.com%2Fapi%2Fv10%2Finvites%2FPETWgTfS9x%3Fwith_counts%3Dtrue&amp;query=%24.approximate_presence_count&amp;style=for-the-badge&amp;label=join%20the%20discord&amp;suffix=%20online&amp;colorA=313244&amp;colorB=b4befe&amp;logo=discord&amp;logoColor=cdd6f4" alt="Join the Discord server" height="40"></a>
 </p>
 
 <br><br>
 
-<img src="docs/images/preview.png" alt="Sluice with a few downloads in the list, the sidebar and the toolbar" width="100%">
+<img src="docs/images/preview.png" alt="Sluice showing downloaded files, their sizes and progress" width="100%">
 
 </div>
 
 ## Install
 
-1. Download the installer from the latest release and run it. The file ends in `setup.exe`.
-2. Pick what you want (start with Windows, Start menu, connect your browsers) and press **Install**. It installs for your account only, so it needs no admin rights.
-3. Add the browser extension from the same release. Chromium browsers: unzip the zip whose name starts with `extension-chromium`, open the extensions page, turn on developer mode and choose **Load unpacked**. Zen and Firefox: open the `.xpi` on that release.
+1. Download [Sluice for Windows 64-bit](https://github.com/DavidHiFi/sluice/releases/latest/download/sluice-setup.exe).
+2. Run `sluice-setup.exe`. Choose your shortcuts and whether to connect your browsers.
+3. Select **Install** or **Update**. You do not need administrator rights.
+4. Open Sluice, choose **Add link**, paste a file link and select **Download now**.
 
-**Updates**
-
-Open **About** and select **Check for updates**. If a newer version is available, select **Get it** to download and start the installer.
-
-**Removal**
-
-Open **Settings > Apps > Installed apps** in Windows, find Sluice and choose **Uninstall**. Leave the option to delete app data unticked if you want to keep your settings.
-
-Sluice runs in the system tray. You can choose whether it starts with Windows.
+[Connect a browser](docs/setup.md#connect-your-browser) · [Torrents](docs/setup.md#add-a-torrent) · [Prowlarr](docs/setup.md#search-with-prowlarr) · [Jackett](docs/setup.md#use-jackett-instead) · [Soulseek](docs/setup.md#use-soulseek-alongside-sluice)
 
 ## Features
 
-- Many connections per file, with resume after a stop.
-- Queues that run on a schedule, speed limits, per-site rules and sign-ins.
-- Video pages through yt-dlp, torrent search, and model or release pages.
-- A command line, aria2-compatible RPC and an MCP server for agents.
-- Archives unpack themselves, and finished programs get a virus scan.
-- Your own browser extension for Chromium, Zen and Firefox.
-- A Mocha window with frosted glass, a tray icon and sounds.
-- Runs quietly in the tray, with popups when downloads finish.
+- Pause and resume downloads from servers that support it.
+- Schedule queues and set speed limits for individual sites.
+- Add magnet links or torrent files and choose when to seed.
+- Search your own torrent indexers with Prowlarr or Jackett.
+- Send links from Chrome, Edge and other Chromium browsers.
+- Save [supported videos](docs/setup.md#save-a-video) with optional video tools.
+- Check file contents against a checksum before marking a download complete.
 
 > [!NOTE]
-> New project. It runs on its author's PC every day, but it has not been tested on many others yet. Bug reports help a lot.
+> **Stable** is the everyday version. For previews, choose **About > Nightly > Check for updates**. Select **Get it** to install an available update. [How updates work](docs/setup.md#choose-an-update-channel)
 
 > [!IMPORTANT]
-> The Zen and Firefox add-on is not signed yet. Chromium browsers load it unpacked. Mozilla signing is planned.
+> The Windows installer and Firefox add-on are unsigned. [Check the installer](docs/setup.md#check-the-installer) before running it. Standard Firefox only allows a temporary install of this add-on.
+
+<details>
+<summary><b>Update or remove Sluice</b></summary>
+
+If you have the earlier download manager, install Sluice once by hand. Keep the old profile until you see your history and settings in Sluice.
+
+To remove Sluice, go to **Windows Settings > Apps > Installed apps** and choose **Uninstall**. Leave the data removal option off to keep your settings and history. Remove the extension separately in your browser.
+
+</details>
 
 <details>
 <summary><b>Command line</b></summary>
@@ -96,16 +99,15 @@ gui exit             close the app
 
 <br>
 
-Needs Rust 1.85 or newer on Windows (64-bit).
+Use current stable Rust on 64-bit Windows with the Visual Studio C++ build tools, Windows SDK, Node.js and PowerShell 7.
 
 ```powershell
-cargo test --workspace   # a debug build: the window tests find rows by the names only debug builds keep
-cargo build --release --workspace
-# The installer packs the release programs, so build it after them:
-$env:SLUICE_SETUP_REQUIRE_PAYLOAD = "1"; cargo build --release -p sluice-setup
-# Browser extension (Pillow and resvg_py for the icons):
-powershell -File extension\build.ps1
+cargo test --locked --workspace
+node --test extension/tests/*.test.*
+./scripts/package.ps1
 ```
+
+The installer, extensions and SHA-256 checksums go into `dist`.
 
 | Folder | What it is |
 |---|---|
@@ -122,7 +124,7 @@ powershell -File extension\build.ps1
 
 ## Contributing
 
-Bug reports with steps and the link that failed (if you can share it), screenshots and pull requests all help.
+Tell us what you tried, what happened and which version you used. Leave out keys and private links.
 
 <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/how%20to%20contribute-f5c2e7?style=for-the-badge&colorA=313244&logo=github&logoColor=cdd6f4" alt="How to contribute" height="32"></a>
 
@@ -155,20 +157,23 @@ Thank you for every star.
 
 | Who | What |
 |---|---|
-| **amir1376** ([AB Download Manager](https://github.com/amir1376/ab-download-manager)) | The app whose ideas this is built on: its features and the layout of its window. No code is copied. |
-| **anefzaoui** ([Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager)) | Ideas for the torrent search and the video side. No code is copied. |
-| **Catppuccin** ([palette](https://github.com/catppuccin/catppuccin)) | The Mocha colours. |
-| **The Fira Code Project Authors** ([Fira Code](https://github.com/tonsky/FiraCode)) and **Nerd Fonts** ([nerd-fonts](https://github.com/ryanoasis/nerd-fonts)) | The font and icons, bundled under the SIL Open Font License (`app/assets/fonts/OFL.txt`). |
+| [qBittorrent](https://github.com/qbittorrent/qBittorrent) and [search plugin authors](https://github.com/qbittorrent/search-plugins) | The Nova search framework and the plugin format. [Plugin credits and licences](plugins/README.md). |
+| [AB Download Manager](https://github.com/amir1376/ab-download-manager) by amir1376 | Ideas for the window layout and download controls. |
+| [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager) by anefzaoui | Ideas for torrent search and video downloads. |
+| [rqbit](https://github.com/ikatson/rqbit) | The library that downloads and seeds torrents. |
+| [Prowlarr](https://github.com/Prowlarr/Prowlarr) and [Jackett](https://github.com/Jackett/Jackett) | Optional services for searching your own indexers. |
+| [PySocks](https://github.com/Anorov/PySocks) | Proxy support in the Python search framework. |
+| [Catppuccin](https://github.com/catppuccin/catppuccin) | The Mocha colours. |
+| [Fira Code](https://github.com/tonsky/FiraCode) and [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) | The typeface and symbols. See the [font licence](app/assets/fonts/OFL.txt). |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org) | Optional video downloads and conversion. |
 
-Built on [Rust](https://www.rust-lang.org), with [Slint](https://slint.dev), [Tokio](https://tokio.rs), [reqwest](https://github.com/seanmonstar/reqwest), [axum](https://github.com/tokio-rs/axum), [rusqlite](https://github.com/rusqlite/rusqlite), [windows-rs](https://github.com/microsoft/windows-rs), [tray-icon](https://github.com/tauri-apps/tray-icon) and [librqbit](https://github.com/Igonato/librqbit) (Apache-2.0, the torrent engine).
-
-The video helpers that ship with the app: [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense) and [FFmpeg](https://ffmpeg.org) (LGPL/GPL per build), packed for the release they are fetched from.
+Built on [Rust](https://www.rust-lang.org), with [Slint](https://slint.dev), [Tokio](https://tokio.rs), [reqwest](https://github.com/seanmonstar/reqwest), [axum](https://github.com/tokio-rs/axum), [rusqlite](https://github.com/rusqlite/rusqlite), [windows-rs](https://github.com/microsoft/windows-rs) and [tray-icon](https://github.com/tauri-apps/tray-icon).
 
 > Missing or wrong credit? [Open an issue](https://github.com/DavidHiFi/sluice/issues/new) and I'll fix it.
 
 ## Disclaimers
 
-Most of the code was written with AI coding agents (Claude Code, Codex and OpenCode), with me steering and testing. Sluice connects to download sites, search providers and torrent peers when you use those features. It checks GitHub for new releases.
+I used three AI tools to write and test Sluice, Claude Code, Codex and OpenCode. Sluice connects to download sites, search providers and torrent peers when you use those features. It checks GitHub for new releases.
 
 <div align="center">
 
@@ -176,6 +181,6 @@ Most of the code was written with AI coding agents (Claude Code, Codex and OpenC
 
 <img src="https://raw.githubusercontent.com/DavidHiFi/.github/main/assets/mocha-bar.svg" width="100%" height="6" alt="">
 
-<sub>Made by <a href="https://github.com/DavidHiFi">DavidHiFi</a> · <a href="LICENSE">Apache-2.0</a> · Not affiliated with AB Download Manager or its authors. Needs Windows.</sub>
+<sub>Made by <a href="https://github.com/DavidHiFi">DavidHiFi</a> · <a href="LICENSE">Apache-2.0</a> · Independent of qBittorrent and AB Download Manager. Requires Windows.</sub>
 
 </div>
