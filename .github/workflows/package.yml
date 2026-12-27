@@ -1,0 +1,65 @@
+name: Package Windows
+on:
+  push:
+    branches: ['candidate-*']
+  workflow_call:
+    inputs:
+      channel:
+        type: string
+        required: true
+    outputs:
+      tag:
+        value: ${{ jobs.package.outputs.tag }}
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: ${{ fromJSON(inputs.channel == 'stable' && '["stable"]' || inputs.channel == 'nightly' && '["nightly"]' || '["stable","nightly"]') }}
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-release
+      - name: Select version
+        id: version
+        shell: pwsh
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          $v = (Get-Content Cargo.toml | Select-String '^version = "(\d+\.\d+\.\d+)"$').Matches[0].Groups[1].Value
+          $tag = "v$v"
+          if ($env:CHANNEL -eq 'nightly') {
+            $date = [DateTime]::UtcNow.ToString('yyyyMMdd')
+            $tag += "-nightly.$date.$env:GITHUB_RUN_ID"
+          } elseif ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne $tag) {
+            throw 'The tag does not match Cargo.toml.'
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "SLUICE_BUILD_TAG=$tag" >> $env:GITHUB_ENV
+      - name: Build installer and extensions
+        run: ./scripts/package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.channel }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check install, upgrade and removal
+        run: ./scripts/check-install.ps1
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.channel == 'stable'
+        with:
+          name: window
+          path: preview.png
+          if-no-files-found: warn
