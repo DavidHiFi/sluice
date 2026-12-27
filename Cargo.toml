@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/sluice-engine", "crates/sluice-core", "crates/sluice-api", "crates/sluice-ffi", "crates/sluice-mcp", "app", "host", "setup"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "Apache-2.0"
 

@@ -76,6 +76,16 @@ fn str_field(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
+/// A missing checksum is optional. A blank or non-text value is the caller's
+/// input, so it is refused here instead of being dropped before admission.
+fn checksum_field(source: &Value) -> Result<Option<String>, ApiError> {
+    match source.get("checksum") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(ApiError::bad("Invalid checksum. Paste an MD5, SHA-1, SHA-256 or SHA-512 value.")),
+    }
+}
+
 fn parse_headers(v: Option<&Value>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     match v {
@@ -134,7 +144,7 @@ fn request_from_source(source: &Value) -> Result<AddRequest, ApiError> {
         .and_then(Value::as_array)
         .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
         .unwrap_or_default();
-    let checksum = str_field(source, "checksum");
+    let checksum = checksum_field(source)?;
     Ok(AddRequest {
         url,
         kind: kind_of(source),
@@ -1006,5 +1016,127 @@ mod tests {
         let (_, body) = rpc_call(port, "aria2.unpause", json!([token, gid])).await;
         assert_eq!(body["result"], gid.as_str());
         handle.stop().await;
+    }
+
+    #[tokio::test]
+    async fn blank_checksum_is_refused_and_a_real_one_is_kept() {
+        let (_d, manager, handle, key) = start().await;
+        let port = handle.port();
+        let refused = [
+            r#"{"items":[{"link":"https://example.com/a.zip","checksum":""}],"options":{"silentAdd":true}}"#,
+            r#"{"items":[{"link":"https://example.com/a.zip","checksum":"   "}],"options":{"silentAdd":true}}"#,
+            r#"{"items":[{"link":"https://example.com/a.zip","checksum":0}],"options":{"silentAdd":true}}"#,
+            r#"{"items":[{"link":"https://example.com/a.zip","checksum":{"md5":"abc"}}],"options":{"silentAdd":true}}"#,
+            r#"{"downloadSource":{"link":"https://example.com/a.zip","checksum":""}}"#,
+        ];
+        for body in refused {
+            let path = if body.contains("downloadSource") { "/start-headless-download" } else { "/add" };
+            let (status, reply) = call(port, "POST", path, Some(&key), Some(body)).await;
+            assert_eq!(status, 400, "{body}");
+            assert!(reply["error"].as_str().unwrap_or("").contains("Invalid checksum"), "{reply}");
+        }
+        assert!(manager.list().is_empty());
+        let (status, reply) = call(
+            port,
+            "POST",
+            "/add",
+            Some(&key),
+            Some(r#"{"items":[{"link":"https://example.com/plain.zip"},{"link":"https://example.com/none.zip","checksum":null}],"options":{"silentAdd":true}}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{reply}");
+        assert!(manager.item(reply["ids"][0].as_i64().unwrap()).unwrap().checksum.is_none());
+        assert!(manager.item(reply["ids"][1].as_i64().unwrap()).unwrap().checksum.is_none());
+        let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let (status, reply) = call(
+            port,
+            "POST",
+            "/start-headless-download",
+            Some(&key),
+            Some(&format!(r#"{{"downloadSource":{{"link":"https://example.com/checked.zip","checksum":"{sum}"}}}}"#)),
+        )
+        .await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(manager.item(reply["id"].as_i64().unwrap()).unwrap().checksum.as_deref(), Some(sum));
+        handle.stop().await;
+    }
+
+    #[test]
+    fn stop_removal_and_retry_during_checksum_keep_the_file() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        rt.block_on(async {
+            let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+            for action in ["pause", "remove", "resume"] {
+                let (dir, manager, handle, key) = start().await;
+                let port = handle.port();
+                let file = dir.path().join("final.bin");
+                std::fs::write(&file, b"abc").unwrap();
+                let body = format!(
+                    r#"{{"downloadSource":{{"link":"https://example.invalid/file.bin","checksum":"{sum}"}},"folder":"{}","startDownload":false}}"#,
+                    dir.path().to_string_lossy().replace('\\', "\\\\")
+                );
+                let (status, reply) = call(port, "POST", "/start-headless-download", Some(&key), Some(&body)).await;
+                assert_eq!(status, 200, "{reply}");
+                let id = reply["id"].as_i64().unwrap();
+                manager.arm_saved_transfer_for_checks(id);
+                let (release, wait) = std::sync::mpsc::channel();
+                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+                let hold = tokio::task::spawn_blocking(move || {
+                    ready_tx.send(()).unwrap();
+                    wait.recv_timeout(std::time::Duration::from_secs(8)).unwrap();
+                });
+                ready_rx.await.unwrap();
+                let mut events = manager.subscribe();
+                let pending = manager.clone();
+                let done = sluice_engine::Completed { path: file.clone(), file_name: "final.bin".into(), size: 3 };
+                let job = tokio::spawn(async move { pending.deliver_finished_transfer_for_checks(id, done).await });
+                let changed = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+                assert!(matches!(changed, ManagerEvent::Changed(got) if got == id));
+                assert!(!job.is_finished());
+                let (status, _) = match action {
+                    "remove" => call(port, "DELETE", &format!("/v1/downloads/{id}"), Some(&key), None).await,
+                    "pause" => call(port, "POST", &format!("/v1/downloads/{id}/pause"), Some(&key), None).await,
+                    _ => {
+                        let (paused, _) = call(port, "POST", &format!("/v1/downloads/{id}/pause"), Some(&key), None).await;
+                        assert_eq!(paused, 200, "pause before retry");
+                        let filler = manager
+                            .add(AddRequest {
+                                url: "https://example.invalid/other.bin".into(),
+                                folder: Some(dir.path().to_string_lossy().into_owned()),
+                                start: false,
+                                ..Default::default()
+                            })
+                            .unwrap();
+                        manager.arm_saved_transfer_for_checks(filler);
+                        let mut settings = manager.settings();
+                        settings.max_concurrent_downloads = 1;
+                        manager.update_settings(settings).unwrap();
+                        call(port, "POST", &format!("/v1/downloads/{id}/resume"), Some(&key), None).await
+                    }
+                };
+                assert_eq!(status, 200, "{action}");
+                release.send(()).unwrap();
+                hold.await.unwrap();
+                job.await.unwrap();
+                while let Ok(event) = events.try_recv() {
+                    match event {
+                        ManagerEvent::Done { ok: true, .. } => panic!("published success during {action}"),
+                        ManagerEvent::Notice(n) if n.kind == "done" => panic!("published a success notice during {action}"),
+                        _ => {}
+                    }
+                }
+                match action {
+                    "remove" => assert!(manager.item(id).is_none()),
+                    "pause" => {
+                        let item = manager.item(id).unwrap();
+                        assert_eq!(item.status, sluice_core::Status::Paused);
+                        assert!(item.error.unwrap().contains("Checksum check stopped"));
+                    }
+                    _ => assert_eq!(manager.item(id).unwrap().status, sluice_core::Status::Queued),
+                }
+                assert_eq!(std::fs::read(&file).unwrap(), b"abc");
+                handle.stop().await;
+            }
+        });
     }
 }

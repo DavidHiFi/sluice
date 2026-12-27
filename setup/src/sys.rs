@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE, HWND};
 use windows::Win32::Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile,
@@ -14,28 +14,112 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
-use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Shell::{FOLDERID_Programs, IShellLinkW, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath, ShellLink};
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const INSTANCE: PCWSTR = w!("Local\\Sluice");
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("Sluice");
 const UNINSTALL_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Sluice");
 
-/// True while a running copy holds the shared lock.
-pub fn instance_running() -> bool {
-    unsafe {
-        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, INSTANCE) {
-            Ok(h) => {
-                let _ = CloseHandle(h);
-                true
-            }
-            Err(_) => false,
+#[derive(Clone, Copy)]
+pub enum App {
+    Sluice,
+    Legacy,
+}
+
+pub struct Reservation(HANDLE);
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        unsafe { let _ = CloseHandle(self.0); }
+    }
+}
+
+impl App {
+    fn mutex(self) -> PCWSTR {
+        match self {
+            Self::Sluice => w!("Local\\Sluice"),
+            Self::Legacy => w!("Local\\SeamlessDownloadManager"),
         }
     }
+
+    pub fn running(self) -> bool {
+        unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, self.mutex()) }
+            .map(Reservation)
+            .is_ok()
+    }
+
+    // Both versions check for an existing named mutex before opening their profile.
+    pub fn reserve(self) -> Result<Reservation> {
+        reserve_mutex(self.mutex())
+    }
+}
+
+fn reserve_mutex(name: PCWSTR) -> Result<Reservation> {
+    let guard = Reservation(unsafe { CreateMutexW(None, false, name) }?);
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        bail!("Close both download managers and run setup again.");
+    }
+    Ok(guard)
+}
+
+fn managed_startup(old: &Path, value: &str) -> bool {
+    let exe = old.join("bin").join("seamless-download-manager.exe");
+    value.eq_ignore_ascii_case(&format!("\"{}\" --background", exe.display()))
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::*;
+
+    #[test]
+    fn reserve_blocks_a_second_upgrade_and_releases_on_drop() {
+        let name = HSTRING::from(format!("Local\\SluiceSetupTest-{}", std::process::id()));
+        let lock = reserve_mutex(PCWSTR(name.as_ptr())).unwrap();
+        assert!(reserve_mutex(PCWSTR(name.as_ptr())).is_err());
+        drop(lock);
+        assert!(reserve_mutex(PCWSTR(name.as_ptr())).is_ok());
+    }
+
+    #[test]
+    fn startup_match_is_limited_to_the_installed_legacy_app() {
+        let old = Path::new(r"C:\Test User\SeamlessDownloadManager");
+        let standard = r#""C:\Test User\SeamlessDownloadManager\bin\seamless-download-manager.exe" --background"#;
+        assert!(managed_startup(old, standard));
+        assert!(!managed_startup(old, &standard.replace("bin", "custom")));
+        assert!(!managed_startup(old, &standard.replace("--background", "--custom")));
+    }
+}
+
+/// Called last on upgrade. Two apps must not resume the same file at sign-in.
+pub fn retire_legacy_startup(old: &Path) -> Result<()> {
+    let name = w!("SeamlessDownloadManager");
+    let mut buf = vec![0u16; 32768];
+    let mut size = (buf.len() * 2) as u32;
+    unsafe {
+        let r = RegGetValueW(
+            HKEY_CURRENT_USER, RUN_KEY, name, RRF_RT_REG_SZ, None,
+            Some(buf.as_mut_ptr().cast()), Some(&mut size),
+        );
+        if r == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        r.ok().context("Could not check the old startup entry.")?;
+        let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        if managed_startup(old, &String::from_utf16_lossy(&buf[..n])) {
+            let mut key = HKEY::default();
+            RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_SET_VALUE, &mut key).ok()?;
+            let result = RegDeleteValueW(key, name);
+            let _ = RegCloseKey(key);
+            if result != ERROR_FILE_NOT_FOUND {
+                result.ok().context("Could not remove the old startup entry.")?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn run_hidden(exe: &Path, args: &[&str]) -> Result<()> {

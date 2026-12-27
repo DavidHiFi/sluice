@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{Datelike, Local, NaiveDateTime, NaiveTime};
-use sluice_engine::{Engine, EngineConfig, Event, JobHandle, JobSpec, OnExists, SpeedLimiter};
+use sluice_engine::{Completed, Engine, EngineConfig, Event, JobHandle, JobSpec, OnExists, SpeedLimiter};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -280,10 +280,19 @@ enum RunCmd {
 
 struct Running {
     cmd: mpsc::UnboundedSender<RunCmd>,
+    /// Unique to this attempt, including a stop requested just before Completed.
+    stopped: Arc<AtomicBool>,
     speed: u64,
     connections: u32,
     torrent: Option<Box<sluice_engine::TorrentDetail>>,
     join: Option<JoinHandle<Option<ResumeState>>>,
+}
+
+impl Running {
+    fn pause(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        let _ = self.cmd.send(RunCmd::Pause);
+    }
 }
 
 struct Recent {
@@ -415,6 +424,15 @@ impl Manager {
             let mut changed = false;
             if matches!(item.status, Status::Downloading | Status::Retrying | Status::Queued) {
                 item.status = Status::Paused;
+                changed = true;
+            }
+            // Older versions could accept a different algorithm than the label promised.
+            if item.status == Status::Completed
+                && let Some(expected) = &item.checksum
+                && let Err(error) = checksum::parse(expected)
+            {
+                item.status = Status::Failed;
+                item.error = Some(format!("{error} File unverified."));
                 changed = true;
             }
             // Imports from AB only carry categories AB filed the item under, so fill the gaps
@@ -610,7 +628,7 @@ impl Manager {
             human_size(floor)
         );
         if let Some(run) = st.running.get(&id) {
-            let _ = run.cmd.send(RunCmd::Pause);
+            run.pause();
             st.no_space.insert(id, reason);
         }
     }
@@ -658,6 +676,7 @@ impl Manager {
             speed_limit: item.speed_limit,
             upload_limit: item.torrent.upload_limit,
             movable: !st.busy.contains(&item.id)
+                && !(item.status.is_running() && saved_for_check(item))
                 && (item.kind == SourceKind::Torrent
                     || item.status == Status::Completed
                     || (item.resume.is_none() && !st.running.contains_key(&item.id))),
@@ -738,6 +757,12 @@ impl Manager {
     }
 
     pub fn add(self: &Arc<Self>, req: AddRequest) -> Result<i64> {
+        // Check before either duplicate shortcut. A prior download without this
+        // digest cannot satisfy a request to verify it.
+        let expected = req.checksum.as_deref().map(checksum::parse).transpose()?;
+        let compatible = |item: &DownloadItem| {
+            expected.as_ref().is_none_or(|value| item.checksum.as_deref().and_then(|s| checksum::parse(s).ok()).as_ref() == Some(value))
+        };
         let url = req.url.trim().to_string();
         let is_magnet = url.starts_with("magnet:?");
         let is_local_torrent = !is_magnet
@@ -763,14 +788,12 @@ impl Manager {
             let mut st = self.lock();
             let now = Instant::now();
             st.recent.retain(|r| now.duration_since(r.at) < DUPLICATE_WINDOW);
-            if let Some(found) = st.recent.iter().find(|r| r.key == key)
-                && st.items.contains_key(&found.id)
-            {
+            if let Some(found) = st.recent.iter().find(|r| r.key == key && st.items.get(&r.id).is_some_and(compatible)) {
                 return Ok(found.id);
             }
             if st.settings.skip_already_downloaded && !req.again {
                 let done = st.items.values().rev().find(|i| {
-                    i.status == Status::Completed && i.url == url && Path::new(&i.folder).join(&i.name).exists()
+                    i.status == Status::Completed && i.url == url && compatible(i) && Path::new(&i.folder).join(&i.name).exists()
                 });
                 if let Some(done) = done {
                     let path = Path::new(&done.folder).join(&done.name);
@@ -826,7 +849,7 @@ impl Manager {
             item.threads = req.threads.filter(|t| *t > 0).or((rule.threads > 0).then_some(rule.threads));
             item.speed_limit = if req.speed_limit > 0 { req.speed_limit } else { rule.speed_limit };
             item.mirrors = req.mirrors.iter().filter(|m| !m.trim().is_empty()).cloned().collect();
-            item.checksum = req.checksum.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+            item.checksum = req.checksum.map(|s| s.trim().to_string());
             item.video_format = req.video_format.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(str::to_string);
             item.audio_only = req.audio_only;
             if item.kind == SourceKind::Torrent {
@@ -911,9 +934,11 @@ impl Manager {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| anyhow!("that file has no name"))?;
         let id = {
             let mut st = self.lock();
-            if let Some(existing) = st.items.values().find(|i| {
-                i.status == Status::Completed && i.name.eq_ignore_ascii_case(&name) && i.folder.eq_ignore_ascii_case(&folder)
-            }) {
+            let same_path = |i: &DownloadItem| i.name.eq_ignore_ascii_case(&name) && i.folder.eq_ignore_ascii_case(&folder);
+            if st.items.values().any(|i| saved_for_check(i) && same_path(i)) {
+                bail!("This file has not passed its checksum check.");
+            }
+            if let Some(existing) = st.items.values().find(|i| i.status == Status::Completed && same_path(i)) {
                 return Ok(existing.id);
             }
             let url = url
@@ -958,6 +983,12 @@ impl Manager {
         let Some(item) = st.items.get_mut(&id) else { return false };
         match item.status {
             Status::Added | Status::Paused | Status::Failed => {
+                if let Some(expected) = &item.checksum
+                    && let Err(error) = checksum::parse(expected)
+                {
+                    self.fail_locked(st, id, format!("{error} File unverified."));
+                    return false;
+                }
                 item.status = Status::Queued;
                 item.error = None;
                 let item = item.clone();
@@ -974,6 +1005,28 @@ impl Manager {
         let mut st = self.lock();
         self.pause_locked(&mut st, id);
         self.pump(&mut st);
+    }
+
+    /// Marks one saved transfer as running so tests can reach the checksum
+    /// check without opening a connection.
+    #[doc(hidden)]
+    pub fn arm_saved_transfer_for_checks(&self, id: i64) {
+        let (cmd, _rx) = mpsc::unbounded_channel();
+        let mut st = self.lock();
+        st.running.insert(
+            id,
+            Running { cmd, stopped: Arc::default(), speed: 1, connections: 1, torrent: None, join: None },
+        );
+        if let Some(item) = st.items.get_mut(&id) {
+            item.status = Status::Downloading;
+            item.error = None;
+        }
+    }
+
+    /// Delivers one finished transfer on this runtime, including its checksum check.
+    #[doc(hidden)]
+    pub async fn deliver_finished_transfer_for_checks(self: &Arc<Self>, id: i64, done: Completed) {
+        let _ = self.on_event(id, Event::Completed(done), &mut Instant::now()).await;
     }
 
     /// Hands a running download a fresh link after its old one expired.
@@ -995,14 +1048,23 @@ impl Manager {
     fn pause_locked(&self, st: &mut State, id: i64) {
         st.restart.remove(&id);
         if let Some(run) = st.running.get(&id) {
-            let _ = run.cmd.send(RunCmd::Pause);
-            return;
+            run.pause();
+            // The engine has already exited during verification. There will
+            // be no Paused event, so retire this attempt here.
+            if !st.items.get(&id).is_some_and(saved_for_check) {
+                return;
+            }
+            st.no_space.remove(&id);
+            st.running.remove(&id);
         }
         st.manual.remove(&id);
         if let Some(item) = st.items.get_mut(&id)
-            && item.status == Status::Queued
+            && (item.status == Status::Queued || item.status.is_running())
         {
             item.status = Status::Paused;
+            if saved_for_check(item) {
+                item.error = Some("Checksum check stopped. File unverified.".into());
+            }
             let item = item.clone();
             self.persist(&item);
             self.emit(ManagerEvent::Changed(id));
@@ -1017,6 +1079,7 @@ impl Manager {
             }
             let Some(item) = st.items.remove(&id) else { return Ok(()) };
             st.restart.remove(&id);
+            st.no_space.remove(&id);
             self.store.delete_download(id)?;
             st.manual.remove(&id);
             let mut changed = Vec::new();
@@ -1025,10 +1088,13 @@ impl Manager {
                 changed.push(queue.clone());
             }
             for queue in &changed {
+                if saved_for_check(&item) && queue.items.is_empty() {
+                    st.active_queues.remove(&queue.id);
+                }
                 self.persist_queue(queue);
             }
             let join = st.running.remove(&id).and_then(|run| {
-                let _ = run.cmd.send(RunCmd::Pause);
+                run.pause();
                 run.join
             });
             let delete_partial = st.settings.delete_partial_file_on_cancellation;
@@ -1049,7 +1115,7 @@ impl Manager {
             }
             // Finished before and only being checked again: never a partial download.
             let delete_partial = delete_partial && !item.torrent.finished_once;
-            if item.status == Status::Completed {
+            if item.status == Status::Completed || saved_for_check(&item) {
                 if delete_file {
                     if let Some(state) = item.resume.clone().filter(|r| !r.torrent_files.is_empty()) {
                         let _ = tokio::task::spawn_blocking(move || sluice_engine::delete_torrent_files(&state)).await;
@@ -1059,7 +1125,13 @@ impl Manager {
                 }
             } else if delete_file || delete_partial {
                 let live_state = match join {
-                    Some(join) => join.await.ok().flatten(),
+                    Some(join) => match join.await {
+                        Ok(Some(state)) => Some(state),
+                        // Completion can race removal before we see the final
+                        // name. The old working path might now be a full file.
+                        _ if !delete_file => return,
+                        _ => None,
+                    },
                     None => None,
                 };
                 let state = live_state.or(item.resume.clone());
@@ -1192,7 +1264,7 @@ impl Manager {
         st.active_queues.retain(|qid| busy.contains(qid));
         for qid in emptied {
             let Some(queue) = st.queues.iter().find(|q| q.id == qid) else { continue };
-            let failed = queue.items.iter().any(|id| st.items.get(id).is_some_and(|i| i.status == Status::Failed));
+            let failed = queue.items.iter().any(|id| st.items.get(id).is_some_and(|i| i.status == Status::Failed || saved_for_check(i)));
             if queue.power_action != PowerAction::None && !failed {
                 self.emit(ManagerEvent::QueueFinished { id: qid, name: queue.name.clone(), action: queue.power_action });
             }
@@ -1226,10 +1298,11 @@ impl Manager {
         let handle = engine.start(spec, item.resume.clone());
         let (cmd, cmd_rx) = mpsc::unbounded_channel();
         let join = self.rt.spawn(run_job(self.clone(), id, handle, cmd_rx));
-        st.running.insert(id, Running { cmd, speed: 0, connections: 0, torrent: None, join: Some(join) });
+        st.running.insert(id, Running { cmd, stopped: Arc::default(), speed: 0, connections: 0, torrent: None, join: Some(join) });
         if let Some(item) = st.items.get_mut(&id) {
             item.status = Status::Downloading;
             item.error = None;
+            item.date_finished = None;
             item.date_started = Some(now_ms());
             let item = item.clone();
             self.persist(&item);
@@ -1237,29 +1310,38 @@ impl Manager {
         self.emit(ManagerEvent::Changed(id));
     }
 
-    fn on_event(self: &Arc<Self>, id: i64, event: Event, last_save: &mut Instant) -> Option<Option<ResumeState>> {
-        // A promised digest is checked before the lock is taken: hashing a whole file
-        // under it would freeze the window and stall every other call for seconds.
-        if let Event::Completed(done) = &event {
-            let expected = self.lock().items.get(&id).and_then(|i| i.checksum.clone());
-            if let Some(expected) = expected {
-                if let Err(e) = checksum::verify_file(&done.path, &expected) {
-                    // A promised digest that does not match means wrong bytes: keep nothing.
-                    let _ = std::fs::remove_file(&done.path);
-                    let mut st = self.lock();
-                    self.finish_locked(&mut st, id, |item| {
-                        item.status = Status::Failed;
-                        item.error = Some(e.to_string());
-                        item.resume = None;
-                        item.size = Some(done.size);
-                        item.downloaded = 0;
-                        item.date_finished = Some(now_ms());
-                    });
-                    self.emit(ManagerEvent::Done { id, ok: false });
-                    return Some(None);
-                }
+    async fn on_event(self: &Arc<Self>, id: i64, event: Event, last_save: &mut Instant) -> Option<Option<ResumeState>> {
+        let pending = if let Event::Completed(done) = &event {
+            let mut st = self.lock();
+            let State { items, running, .. } = &mut *st;
+            let Some(item) = items.get_mut(&id) else { return Some(None) };
+            if let Some(expected) = item.checksum.clone() {
+                let Some(run) = running.get_mut(&id) else { return Some(None) };
+                // The engine has already renamed the file. Save its real location
+                // before yielding, without publishing a successful completion.
+                record_file(item, done);
+                self.persist(item);
+                run.speed = 0;
+                run.connections = 0;
+                run.torrent = None;
+                self.emit(ManagerEvent::Changed(id));
+                Some((run.stopped.clone(), done.path.clone(), expected))
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
+        let checked = if let Some((attempt, path, expected)) = pending {
+            let stopped = attempt.clone();
+            let result = self.rt
+                .spawn_blocking(move || checksum::verify_file_while(&path, &expected, || !stopped.load(Ordering::Relaxed)))
+                .await
+                .unwrap_or_else(|e| Err(anyhow!("Checksum check failed to run. {e}")));
+            Some((attempt, result))
+        } else {
+            None
+        };
         let mut st = self.lock();
         let st = &mut *st;
         if !st.items.contains_key(&id) {
@@ -1398,7 +1480,37 @@ impl Manager {
                 Some(None)
             }
             Event::Completed(done) => {
-                // Any promised digest was already verified above, outside the lock.
+                if let Some((attempt, result)) = checked {
+                    // A stop followed by a retry may already own this same id.
+                    if !st.running.get(&id).is_some_and(|run| Arc::ptr_eq(&run.stopped, &attempt)) {
+                        return Some(None);
+                    }
+                    if attempt.load(Ordering::Relaxed) && !st.no_space.contains_key(&id) {
+                        if st.restart.remove(&id) {
+                            st.manual.insert(id);
+                            self.finish_locked(st, id, |item| item.status = Status::Queued);
+                        } else {
+                            self.pause_locked(st, id);
+                            self.pump(st);
+                        }
+                        return Some(None);
+                    }
+                    st.restart.remove(&id);
+                    let error = st.no_space.remove(&id).or_else(|| result.err().map(|e| e.to_string()));
+                    if let Some(error) = error {
+                        let message = format!("{error} Sluice left the file untouched. Do not open it.");
+                        self.finish_locked(st, id, |item| {
+                            item.status = Status::Failed;
+                            item.error = Some(message.clone());
+                        });
+                        self.emit(ManagerEvent::Done { id, ok: false });
+                        if let Some(folder) = done.path.parent() {
+                            self.notice(id, "failed", &done.file_name, folder, message);
+                        }
+                        return Some(None);
+                    }
+                }
+                st.no_space.remove(&id);
                 st.restart.remove(&id);
                 let mut queues_changed = Vec::new();
                 for queue in st.queues.iter_mut().filter(|q| q.items.contains(&id)) {
@@ -1409,22 +1521,11 @@ impl Manager {
                     self.persist_queue(queue);
                 }
                 self.finish_locked(st, id, |item| {
+                    if item.checksum.is_none() {
+                        record_file(item, &done);
+                    }
                     item.status = Status::Completed;
                     item.error = None;
-                    item.torrent.rename = None;
-                    // A torrent keeps its file list, so deleting it later takes its files only.
-                    item.resume = item.resume.take().filter(|r| !r.torrent_files.is_empty()).map(|r| ResumeState {
-                        working_path: done.path.clone(),
-                        file_name: done.file_name.clone(),
-                        ..r
-                    });
-                    item.size = Some(done.size);
-                    item.downloaded = done.size;
-                    item.name = done.file_name.clone();
-                    if let Some(parent) = done.path.parent() {
-                        item.folder = parent.to_string_lossy().into_owned();
-                    }
-                    item.date_finished = Some(now_ms());
                 });
                 self.emit(ManagerEvent::Done { id, ok: true });
                 self.after_finish(id, done.path.clone(), st.settings.clone());
@@ -1654,7 +1755,7 @@ impl Manager {
     fn restart_locked(&self, st: &mut State, id: i64) -> bool {
         let Some(run) = st.running.get(&id) else { return false };
         if st.restart.insert(id) {
-            let _ = run.cmd.send(RunCmd::Pause);
+            run.pause();
         }
         true
     }
@@ -1790,7 +1891,10 @@ impl Manager {
             if new_folder == item.folder && new_name == item.name {
                 return Ok(());
             }
-            if item.status != Status::Completed {
+            if running && saved_for_check(item) {
+                bail!("Wait for the checksum check to finish before moving this file.");
+            }
+            if item.status != Status::Completed && !saved_for_check(item) {
                 let torrent = item.kind == SourceKind::Torrent;
                 if !torrent && (running || item.resume.is_some()) {
                     bail!("this can be moved or renamed once it has finished");
@@ -1978,6 +2082,33 @@ fn move_finished(from: &Path, to: &Path) -> Result<()> {
     moved.with_context(|| format!("could not move it to {}", to.display()))
 }
 
+/// A transferred file can still be awaiting verification or have failed it.
+/// Its path is never a partial file, even after restarting the manager.
+fn saved_for_check(item: &DownloadItem) -> bool {
+    // Older failures recorded zero bytes even when deletion was unsuccessful.
+    item.status != Status::Completed && item.checksum.is_some() && item.date_finished.is_some()
+}
+
+fn record_file(item: &mut DownloadItem, done: &Completed) {
+    item.torrent.rename = None;
+    if item.kind == SourceKind::Torrent && item.checksum.is_some() {
+        item.torrent.finished_once = true;
+    }
+    // A torrent keeps its file list, so deleting it later takes its files only.
+    item.resume = item.resume.take().filter(|r| !r.torrent_files.is_empty()).map(|r| ResumeState {
+        working_path: done.path.clone(),
+        file_name: done.file_name.clone(),
+        ..r
+    });
+    item.size = Some(done.size);
+    item.downloaded = done.size;
+    item.name = done.file_name.clone();
+    if let Some(parent) = done.path.parent() {
+        item.folder = parent.to_string_lossy().into_owned();
+    }
+    item.date_finished = Some(now_ms());
+}
+
 fn apply_state(item: &mut DownloadItem, state: ResumeState) {
     item.downloaded = state.downloaded();
     if state.total.is_some() {
@@ -2008,7 +2139,7 @@ fn job_spec(item: &DownloadItem, s: &Settings, data_dir: &Path) -> JobSpec {
     spec.sparse = s.use_sparse_file_allocation;
     spec.temp_suffix = s.append_extension_to_incomplete_downloads.then(|| s.temp_suffix.clone());
     spec.apply_server_mtime = s.use_server_last_modified_time;
-    spec.on_exists = if s.replace_same_name { OnExists::Overwrite } else { OnExists::Number };
+    spec.on_exists = if s.replace_same_name && !saved_for_check(item) { OnExists::Overwrite } else { OnExists::Number };
     if item.kind == SourceKind::Video {
         spec.video_format = item.video_format.clone();
         spec.audio_only = item.audio_only;
@@ -2044,7 +2175,7 @@ async fn run_job(
             event = handle.events.recv() => {
                 match event {
                     Some(event) => {
-                        if let Some(state) = manager.on_event(id, event, &mut last_save) {
+                        if let Some(state) = manager.on_event(id, event, &mut last_save).await {
                             return state_of(&manager, id, state);
                         }
                     }
@@ -2102,6 +2233,236 @@ mod tests {
 
     fn req(url: &str) -> AddRequest {
         AddRequest { url: url.into(), ..Default::default() }
+    }
+
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    #[tokio::test]
+    async fn completion_rejects_invalid_checksums_before_admission_or_deduplication() {
+        let (dir, m) = open().await;
+        let request = |sum| AddRequest {
+            checksum: sum,
+            folder: Some(dir.path().to_string_lossy().into_owned()),
+            queue_id: Some(MAIN_QUEUE_ID),
+            ..req("https://example.invalid/a.bin")
+        };
+        let original = m.add(request(None)).unwrap();
+        let mut events = m.subscribe();
+        for bad in [" ".into(), "xyz".into(), format!("sha512:{ABC}"), format!("!{ABC}")] {
+            let err = m.add(request(Some(bad))).unwrap_err();
+            assert!(err.to_string().contains("Invalid checksum"));
+        }
+        assert_eq!(m.store.load_downloads().unwrap().len(), 1);
+        assert_eq!(m.queues()[0].items, [original]);
+        assert!(events.try_recv().is_err());
+        let checked = m.add(request(Some(format!("SHA-256 = {ABC}")))).unwrap();
+        assert_ne!(checked, original);
+        assert_eq!(m.add(request(Some(ABC.into()))).unwrap(), checked);
+    }
+
+    fn running_fixture(m: &Manager, id: i64) {
+        let (cmd, _rx) = mpsc::unbounded_channel();
+        let mut st = m.lock();
+        st.running.insert(id, Running { cmd, stopped: Arc::default(), speed: 1, connections: 1, torrent: None, join: None });
+        st.items.get_mut(&id).unwrap().status = Status::Downloading;
+        st.active_queues.insert(MAIN_QUEUE_ID);
+        st.queues[0].power_action = PowerAction::Sleep;
+        st.settings.temp_suffix.clear();
+        st.settings.delete_partial_file_on_cancellation = true;
+        st.settings.replace_same_name = true;
+    }
+
+    // Start at the engine boundary, without a listener or a live profile.
+    // The engine may have numbered a name and changed the target folder.
+    fn completion_fixture(dir: &Path, expected: &str) -> (Arc<Manager>, i64, Completed) {
+        let m = Manager::open(dir.to_path_buf()).unwrap();
+        let id = m.add(AddRequest {
+            folder: Some(dir.to_string_lossy().into_owned()),
+            queue_id: Some(MAIN_QUEUE_ID),
+            checksum: checksum::parse(expected).is_ok().then(|| expected.to_string()),
+            ..req("https://example.invalid/file.bin")
+        }).unwrap();
+        let path = dir.join("final").join("file_1.bin");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"abc").unwrap();
+        let mut old = m.item(id).unwrap();
+        // Simulate a saved request from before admission checks existed.
+        old.checksum.get_or_insert_with(|| expected.into());
+        old.resume = Some(ResumeState { working_path: path.clone(), ..Default::default() });
+        m.store.update_download(&old).unwrap();
+        drop(m);
+        let m = Manager::open(dir.to_path_buf()).unwrap();
+        running_fixture(&m, id);
+        (m, id, Completed { path, file_name: "file_1.bin".into(), size: 3 })
+    }
+
+    async fn check_failed_completion(expected: &str, deny_read: bool, reason: &str) {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+        let dir = tempfile::tempdir().unwrap();
+        let (m, id, done) = completion_fixture(dir.path(), expected);
+        // Deny reads, but allow deletion so the old bug would still lose the file.
+        let held = deny_read.then(|| std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE.0).open(&done.path).unwrap());
+        let mut events = m.subscribe();
+        assert!(matches!(m.on_event(id, Event::Completed(done.clone()), &mut Instant::now()).await, Some(None)));
+        drop(held);
+        assert_eq!(std::fs::read(&done.path).unwrap(), b"abc");
+        assert!(!m.lock().running.contains_key(&id));
+        let mut failed = 0;
+        let mut notices = 0;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                ManagerEvent::Done { id: got, ok: false } if got == id => failed += 1,
+                ManagerEvent::Notice(n) if n.kind == "failed" && n.id == id => {
+                    assert_eq!(Path::new(&n.path), done.path.parent().unwrap());
+                    assert!(n.text.contains(reason), "{}", n.text);
+                    notices += 1;
+                }
+                ManagerEvent::Changed(_) => {}
+                other => panic!("unexpected action on failed verification: {other:?}"),
+            }
+        }
+        assert_eq!((failed, notices), (1, 1));
+        let item = m.item(id).unwrap();
+        assert_eq!(job_spec(&item, &m.settings(), dir.path()).on_exists, OnExists::Number);
+        drop(m);
+        let m = Manager::open(dir.path().to_path_buf()).unwrap();
+        let item = m.item(id).unwrap();
+        assert_eq!(item.status, Status::Failed);
+        assert!(item.error.unwrap().contains(reason));
+        assert_eq!(item.checksum.as_deref(), Some(expected));
+        assert_eq!(item.downloaded, 3);
+        assert_eq!(item.size, Some(3));
+        assert!(item.date_finished.is_some() && item.resume.is_none());
+        assert_eq!(Path::new(&item.folder).join(&item.name), done.path);
+        assert_eq!(m.queues()[0].items, [id]);
+        assert!(m.adopt_file(&done.path, None, None).is_err());
+        m.lock().settings.temp_suffix.clear();
+        m.remove(id, false).unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(std::fs::read(&done.path).unwrap(), b"abc");
+    }
+
+    #[tokio::test]
+    async fn completion_keeps_file_and_history_on_malformed_saved_input() {
+        check_failed_completion(&format!("MD5: {ABC}"), false, "Invalid checksum").await;
+    }
+
+    #[tokio::test]
+    async fn completion_reopens_mislabelled_history_as_unverified() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.bin");
+        std::fs::write(&path, b"abc").unwrap();
+        let mut old = DownloadItem::new("https://example.invalid/old.bin", dir.path().to_string_lossy(), "old.bin");
+        old.status = Status::Completed;
+        old.size = Some(3);
+        old.downloaded = 3;
+        old.date_finished = Some(100);
+        old.checksum = Some(format!("SHA-1: {ABC}"));
+        let m = saved(dir.path(), &old);
+        let id = m.list()[0].id;
+        assert_eq!(m.get(id).unwrap().status, Status::Failed);
+        assert!(!m.queue_item_locked(&mut m.lock(), id));
+        assert!(m.lock().running.is_empty());
+        let history = m.store.load_downloads().unwrap().pop().unwrap();
+        assert_eq!(history.status, Status::Failed);
+        assert_eq!(history.date_finished, old.date_finished);
+        assert_eq!(history.downloaded, old.downloaded);
+        assert!(history.error.unwrap().contains("Invalid checksum"));
+        assert_eq!(std::fs::read(path).unwrap(), b"abc");
+    }
+
+    #[tokio::test]
+    async fn completion_keeps_file_and_history_on_read_error() {
+        check_failed_completion(ABC, true, "Could not read").await;
+    }
+
+    #[tokio::test]
+    async fn completion_keeps_file_and_history_on_mismatch() {
+        check_failed_completion(&"0".repeat(64), false, "checksum does not match").await;
+    }
+
+    #[tokio::test]
+    async fn completion_only_publishes_success_after_a_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let (m, id, done) = completion_fixture(dir.path(), &format!("SHA-256 = {}", ABC.to_uppercase()));
+        let mut events = m.subscribe();
+        m.on_event(id, Event::Completed(done.clone()), &mut Instant::now()).await;
+        let mut success = false;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(3), events.recv()).await.unwrap().unwrap() {
+                ManagerEvent::Done { id: got, ok } => {
+                    assert!(ok && got == id && !success);
+                    success = true;
+                }
+                ManagerEvent::Notice(n) => {
+                    assert!(success && n.id == id && n.kind == "done");
+                    assert_eq!(Path::new(&n.path), done.path);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(m.queues()[0].items.is_empty());
+        let item = m.store.load_downloads().unwrap().pop().unwrap();
+        assert_eq!(item.status, Status::Completed);
+        assert!(item.error.is_none());
+        assert_eq!(item.downloaded, 3);
+        assert_eq!(std::fs::read(&done.path).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn completion_leaves_worker_and_manager_free_and_discards_stale_results() {
+        // Occupy the sole blocking thread. A synchronous check on the sole
+        // async thread would finish immediately instead of waiting its turn.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().max_blocking_threads(1).build().unwrap();
+        rt.block_on(async {
+            for action in ["remove", "stop", "retry"] {
+                let dir = tempfile::tempdir().unwrap();
+                let (m, id, done) = completion_fixture(dir.path(), ABC);
+                let (release, wait) = std_mpsc::channel();
+                let (ready, started) = tokio::sync::oneshot::channel();
+                let hold = rt.spawn_blocking(move || {
+                    ready.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                });
+                started.await.unwrap();
+                let mut events = m.subscribe();
+                let pending = m.clone();
+                let event = Event::Completed(done.clone());
+                let job = rt.spawn(async move { pending.on_event(id, event, &mut Instant::now()).await });
+                let changed = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap().unwrap();
+                assert!(matches!(changed, ManagerEvent::Changed(got) if got == id));
+                assert!(!job.is_finished());
+                assert!(m.state.try_lock().is_ok());
+                assert_eq!(m.get(id).unwrap().status, Status::Downloading);
+                assert_eq!(m.list()[0].speed, 0);
+                if action == "remove" {
+                    m.remove(id, false).unwrap();
+                } else {
+                    m.stop_all();
+                    assert_eq!(m.get(id).unwrap().status, Status::Paused);
+                    if action == "retry" {
+                        running_fixture(&m, id);
+                    }
+                }
+                release.send(()).unwrap();
+                hold.await.unwrap();
+                job.await.unwrap();
+                while let Ok(event) = events.try_recv() {
+                    assert!(!matches!(event, ManagerEvent::Done { .. } | ManagerEvent::Notice(_) | ManagerEvent::QueueFinished { .. }));
+                }
+                match action {
+                    "remove" => assert!(m.item(id).is_none() && m.store.load_downloads().unwrap().is_empty()),
+                    "stop" => assert_eq!(m.item(id).unwrap().status, Status::Paused),
+                    _ => {
+                        assert!(m.lock().running.contains_key(&id));
+                        assert_eq!(m.item(id).unwrap().status, Status::Downloading);
+                    }
+                }
+                assert_eq!(std::fs::read(&done.path).unwrap(), b"abc");
+            }
+        });
     }
 
     #[tokio::test]
@@ -2395,7 +2756,7 @@ mod tests {
         // Something else holds the only slot, so nothing really starts.
         let run = || {
             let (cmd, rx) = mpsc::unbounded_channel();
-            (Running { cmd, speed: 0, connections: 0, torrent: None, join: None }, rx)
+            (Running { cmd, stopped: Arc::default(), speed: 0, connections: 0, torrent: None, join: None }, rx)
         };
         let (other, _other_rx) = run();
         m.lock().running.insert(-1, other);
@@ -2411,7 +2772,7 @@ mod tests {
             if by_hand {
                 m.pause(id);
             }
-            m.on_event(id, Event::Paused(ResumeState::default()), &mut Instant::now());
+            m.on_event(id, Event::Paused(ResumeState::default()), &mut Instant::now()).await;
             let want = if by_hand { Status::Paused } else { Status::Queued };
             assert_eq!(m.item(id).unwrap().status, want);
             m.pause(id);
@@ -2485,9 +2846,9 @@ mod tests {
             m.update_settings(s).unwrap();
             let id = m.list()[0].id;
             let mut last = Instant::now();
-            m.on_event(id, Event::Placed(state), &mut last);
+            m.on_event(id, Event::Placed(state), &mut last).await;
             let done = sluice_engine::Completed { path: pack.clone(), file_name: "Pack".into(), size: 10 };
-            m.on_event(id, Event::Completed(done), &mut last);
+            m.on_event(id, Event::Completed(done), &mut last).await;
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(m.get(id).is_none(), leaves);
             assert!(pack.join("a.bin").exists());

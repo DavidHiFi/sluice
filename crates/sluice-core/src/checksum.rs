@@ -106,11 +106,21 @@ pub fn hash_bytes(kind: HashKind, data: &[u8]) -> Result<String> {
 
 /// Lowercase hex checksum of a file, read in 1 MB pieces.
 pub fn hash_file(kind: HashKind, path: &Path) -> Result<String> {
-    let mut file = File::open(path).map_err(|e| anyhow!("could not open the file: {e}"))?;
+    hash_file_while(kind, path, || true)
+}
+
+fn hash_file_while(kind: HashKind, path: &Path, active: impl Fn() -> bool) -> Result<String> {
+    if !active() {
+        bail!("Checksum check stopped.");
+    }
+    let mut file = File::open(path).map_err(|e| anyhow!("Could not read the file. {e}"))?;
     let mut h = Hasher::new(kind)?;
     let mut buf = vec![0u8; 1 << 20];
     loop {
-        let n = file.read(&mut buf).map_err(|e| anyhow!("could not read the file: {e}"))?;
+        if !active() {
+            bail!("Checksum check stopped.");
+        }
+        let n = file.read(&mut buf).map_err(|e| anyhow!("Could not read the file. {e}"))?;
         if n == 0 {
             break;
         }
@@ -119,27 +129,71 @@ pub fn hash_file(kind: HashKind, path: &Path) -> Result<String> {
     h.finish()
 }
 
-/// Strips spaces, colons and a leading "sha256:" style label, lowercases.
-pub fn normalize(expected: &str) -> String {
+/// Accept a single digest, optionally labelled. Never discard arbitrary text
+/// or infer a different algorithm from the length when a label was supplied.
+fn digest_text(expected: &str) -> Result<String> {
     let lower = expected.trim().to_ascii_lowercase();
-    let labels = ["sha-512", "sha512", "sha-256", "sha256", "sha-1", "sha1", "md5"];
-    let text = labels
-        .iter()
-        .find_map(|l| lower.strip_prefix(l).map(|rest| rest.trim_start_matches([':', '=', ' '])))
-        .unwrap_or(&lower);
-    text.chars().filter(|c| c.is_ascii_hexdigit()).collect()
+    let mut text = lower.as_str();
+    let mut label = None;
+    for kind in HashKind::ALL {
+        let name = kind.label().to_ascii_lowercase();
+        if let Some(rest) = text.strip_prefix(&name).or_else(|| text.strip_prefix(&name.replace('-', ""))) {
+            if !rest.starts_with([':', '=', ' ', '\t']) {
+                bail!("Invalid checksum. Put a space, colon or equals sign after the label.");
+            }
+            let rest = rest.trim_start_matches([' ', '\t']);
+            text = rest.strip_prefix([':', '=']).unwrap_or(rest).trim_start_matches([' ', '\t']);
+            label = Some(kind);
+            break;
+        }
+    }
+
+    let mut hex = String::new();
+    for group in text.split(':') {
+        let group = group.trim_matches([' ', '\t']);
+        if group.is_empty() {
+            bail!("Invalid checksum. Paste a single hexadecimal value.");
+        }
+        for part in group.split([' ', '\t']).filter(|part| !part.is_empty()) {
+            if part.len() % 2 != 0 || hex.len() + part.len() > 128 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+                bail!("Invalid checksum. Use hexadecimal byte pairs separated only by spaces or colons.");
+            }
+            hex.push_str(part);
+        }
+    }
+    if let Some(kind) = label
+        && HashKind::from_hex_len(hex.len()).is_some_and(|actual| actual != kind)
+    {
+        bail!("Invalid checksum. {} needs {} hexadecimal digits.", kind.label(), kind.len() * 2);
+    }
+    Ok(hex)
+}
+
+/// The comparison dialog also calls this while a value is still being typed.
+pub fn normalize(expected: &str) -> String {
+    digest_text(expected).unwrap_or_default()
+}
+
+pub(crate) fn parse(expected: &str) -> Result<(HashKind, String)> {
+    let hex = digest_text(expected)?;
+    let kind = HashKind::from_hex_len(hex.len())
+        .context("Invalid checksum. Paste an MD5, SHA-1, SHA-256 or SHA-512 value.")?;
+    Ok((kind, hex))
 }
 
 /// Hashes the file and compares it with a pasted or service-provided digest.
 /// The error says what went wrong in plain words.
 pub fn verify_file(path: &Path, expected: &str) -> Result<()> {
-    let hex = normalize(expected);
-    let kind = HashKind::from_hex_len(hex.len()).context("the checksum is not a length we recognise (md5, sha-1, sha-256 or sha-512)")?;
-    let actual = hash_file(kind, path)?;
+    verify_file_while(path, expected, || true)
+}
+
+pub(crate) fn verify_file_while(path: &Path, expected: &str, active: impl Fn() -> bool) -> Result<()> {
+    let (kind, hex) = parse(expected)?;
+    let actual = hash_file_while(kind, path, active)?;
     if actual == hex {
         Ok(())
     } else {
-        Err(anyhow!("the file is not the {} it should be", kind.label()))
+        bail!("The {} checksum does not match. The file may be damaged or changed.", kind.label())
     }
 }
 
@@ -174,5 +228,25 @@ mod tests {
         assert_eq!(normalize("MD5 = 00ff"), "00ff");
         assert_eq!(HashKind::from_hex_len(64), Some(HashKind::Sha256));
         assert_eq!(HashKind::from_hex_len(10), None);
+    }
+
+    #[test]
+    fn completion_accepts_only_unambiguous_digests() {
+        for kind in HashKind::ALL {
+            let hex = hash_bytes(kind, b"abc").unwrap();
+            let pairs = hex.as_bytes().chunks(2).map(|b| std::str::from_utf8(b).unwrap()).collect::<Vec<_>>().join(":");
+            for value in [hex.clone(), format!(" {} = {} ", kind.label(), pairs.to_uppercase()), format!("{}:{}", kind.label().replace('-', ""), hex)] {
+                assert_eq!(parse(&value).unwrap(), (kind, hex.clone()));
+            }
+        }
+        let md5 = "900150983cd24fb0d6963f7d28e17f72";
+        for bad in [
+            "", " ", "abc", "sha256", "00:11", &format!("sha256:{md5}"), &format!("sha-512 {md5}"),
+            &format!("MD5{md5}"), &format!("{md5}!!"), &format!("md5::{md5}"), &format!("zz{md5}"),
+            &format!("{md5}:"), &format!("{md5}\n{md5}"), &format!("{}!{}", &md5[..8], &md5[8..]),
+        ] {
+            assert!(parse(bad).is_err(), "accepted {bad:?}");
+            assert_ne!(normalize(bad), md5);
+        }
     }
 }

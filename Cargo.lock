@@ -6180,7 +6180,7 @@ dependencies = [
 
 [[package]]
 name = "sluice"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6205,7 +6205,7 @@ dependencies = [
 
 [[package]]
 name = "sluice-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -6220,7 +6220,7 @@ dependencies = [
 
 [[package]]
 name = "sluice-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -6242,7 +6242,7 @@ dependencies = [
 
 [[package]]
 name = "sluice-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "bytes",
@@ -6264,7 +6264,7 @@ dependencies = [
 
 [[package]]
 name = "sluice-ffi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "reqwest 0.12.28",
@@ -6280,7 +6280,7 @@ dependencies = [
 
 [[package]]
 name = "sluice-host"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -6291,7 +6291,7 @@ dependencies = [
 
 [[package]]
 name = "sluice-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "reqwest 0.12.28",
  "serde_json",
@@ -6301,7 +6301,7 @@ dependencies = [
 
 [[package]]
 name = "sluice-setup"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "embed-resource",

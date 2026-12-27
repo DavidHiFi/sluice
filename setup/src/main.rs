@@ -2,6 +2,7 @@
 //! Installer and remover for Sluice, current user only; programs go in `%LOCALAPPDATA%\Sluice\bin`.
 //! `--silent` installs or removes (`--uninstall`) with no window; options `--no-autostart`, `--no-start-menu`, `--no-browsers`, `--open`, `--delete-data`; exit 0 or 1, reason in `%TEMP%\sluice-setup-log.txt`.
 
+mod migration;
 mod sys;
 
 use std::fs;
@@ -186,12 +187,41 @@ fn install(c: Choices, report: Report) -> Result<()> {
     if APP_BYTES.is_empty() || HOST_BYTES.is_empty() {
         bail!("This installer was built without the app inside. Download it again from the releases page.");
     }
-    let bin = bin_dir();
+    let dir = data_dir();
+    if !dir.is_absolute() {
+        bail!("Windows could not find your local app folder.");
+    }
+    let old = dir.with_file_name("SeamlessDownloadManager");
+    report("Closing the running copy", 0.1);
+    let mut was_running = stop_running_copy(sys::App::Sluice, &dir);
+    let current = sys::App::Sluice.reserve()?;
+    if migration::needed(&old, &dir)? {
+        was_running |= stop_running_copy(sys::App::Legacy, &old);
+        let _legacy = sys::App::Legacy.reserve()?;
+        report("Keeping your settings and download history", 0.2);
+        migration::with_profile(&old, &dir, || {
+            install_program(c, &dir, report)?;
+            sys::retire_legacy_startup(&old)
+        })?;
+    } else {
+        install_program(c, &dir, report)?;
+    }
+    drop(current);
+
+    let app = dir.join("bin").join(APP_EXE);
+    if c.open_after {
+        sys::launch(&app, &[])?;
+    } else if was_running {
+        sys::launch(&app, &["--background"])?;
+    }
+    report("Done", 1.0);
+    Ok(())
+}
+
+fn install_program(c: Choices, dir: &Path, report: Report) -> Result<()> {
+    let bin = dir.join("bin");
     fs::create_dir_all(&bin).with_context(|| format!("could not create {}", bin.display()))?;
     clear_old_files(&bin);
-
-    report("Closing the running copy", 0.1);
-    let was_running = stop_running_copy();
 
     report("Copying the app", 0.3);
     let app = bin.join(APP_EXE);
@@ -222,21 +252,14 @@ fn install(c: Choices, report: Report) -> Result<()> {
     }
     sys::set_autostart(c.autostart.then_some(app.as_path()))?;
     let size_kb = ((APP_BYTES.len() + HOST_BYTES.len() + fs::metadata(&uninstaller).map(|m| m.len() as usize).unwrap_or(0)) / 1024) as u32;
-    sys::register_uninstall(&bin, &app, &uninstaller, VERSION, size_kb)?;
-
-    report("Done", 1.0);
-    if c.open_after {
-        sys::launch(&app, &[])?;
-    } else if was_running {
-        sys::launch(&app, &["--background"])?;
-    }
-    Ok(())
+    sys::register_uninstall(&bin, &app, &uninstaller, VERSION, size_kb)
 }
 
 fn uninstall(c: Choices, report: Report) -> Result<()> {
     let bin = bin_dir();
     report("Closing the running copy", 0.1);
-    stop_running_copy();
+    stop_running_copy(sys::App::Sluice, &data_dir());
+    let _current = sys::App::Sluice.reserve()?;
 
     report("Disconnecting your browsers", 0.3);
     let host = bin.join(HOST_EXE);
@@ -275,15 +298,15 @@ fn uninstall(c: Choices, report: Report) -> Result<()> {
 
 /// Asks a running copy to close, then waits for it to let go.
 /// True when something was running.
-fn stop_running_copy() -> bool {
-    if !sys::instance_running() {
+fn stop_running_copy(app: sys::App, dir: &Path) -> bool {
+    if !app.running() {
         return false;
     }
-    if let Some((port, key)) = read_api(&data_dir().join("settings.json")) {
+    if let Some((port, key)) = read_api(&dir.join("settings.json")) {
         let _ = post_exit(port, &key);
     }
     let until = Instant::now() + Duration::from_secs(10);
-    while sys::instance_running() && Instant::now() < until {
+    while app.running() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(200));
     }
     // The process may hold its files a moment after the lock goes.
@@ -294,9 +317,9 @@ fn stop_running_copy() -> bool {
 fn read_api(settings: &Path) -> Option<(u16, String)> {
     let text = fs::read_to_string(settings).ok()?;
     let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
-    let port = v.get("api_port")?.as_u64()? as u16;
-    let key = v.get("api_key")?.as_str()?.to_string();
-    Some((port, key))
+    let port = u16::try_from(v.get("api_port")?.as_u64()?).ok()?;
+    let key = v.get("api_key")?.as_str()?;
+    (port != 0 && !key.is_empty() && !key.contains(['\r', '\n'])).then(|| (port, key.to_owned()))
 }
 
 fn post_exit(port: u16, key: &str) -> std::io::Result<()> {
@@ -305,6 +328,7 @@ fn post_exit(port: u16, key: &str) -> std::io::Result<()> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
     s.set_read_timeout(Some(Duration::from_secs(3)))?;
+    s.set_write_timeout(Some(Duration::from_secs(3)))?;
     let req = format!(
         "POST /v1/exit HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Api-Key: {key}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
     );
@@ -478,6 +502,14 @@ mod tests {
         let p = dir.join("settings.json");
         fs::write(&p, "\u{feff}{\"api_port\":15161,\"api_key\":\"abc\",\"other\":1}").unwrap();
         assert_eq!(read_api(&p), Some((15161, "abc".to_string())));
+        for invalid in [
+            r#"{"api_port":65537,"api_key":"abc"}"#,
+            r#"{"api_port":0,"api_key":"abc"}"#,
+            r#"{"api_port":15161,"api_key":"abc\r\n"}"#,
+        ] {
+            fs::write(&p, invalid).unwrap();
+            assert_eq!(read_api(&p), None);
+        }
         fs::write(&p, "{}").unwrap();
         assert_eq!(read_api(&p), None);
         fs::remove_dir_all(&dir).unwrap();

@@ -80,6 +80,27 @@ pub fn wire(app: &AppWindow, view: &Rc<RefCell<View>>) {
             }
         });
     }
+    {
+        let update = app.global::<Update>();
+        update.set_channel(saved_channel().into());
+        let weak = weak.clone();
+        update.on_pick_channel(move |choice| {
+            let Some(app) = weak.upgrade() else { return };
+            let choice = if choice == "nightly" { "nightly" } else { "stable" };
+            app.global::<Update>().set_channel(choice.into());
+            let path = manager().map(|m| m.data_dir().join("update-channel.txt"));
+            let text = choice.to_string();
+            tokio::spawn(async move {
+                if let Some(path) = path {
+                    if let Some(dir) = path.parent() {
+                        let _ = tokio::fs::create_dir_all(dir).await;
+                    }
+                    let _ = tokio::fs::write(path, text).await;
+                }
+            });
+            check_update(&app);
+        });
+    }
 
     let sum = app.global::<SumBox>();
     {
@@ -419,6 +440,34 @@ pub fn save_prefs(app: &AppWindow, s: &mut Settings) -> Result<(), String> {
 // ---------- update check ----------
 
 const RELEASES: &str = "https://api.github.com/repos/DavidHiFi/sluice/releases/latest";
+const RELEASE_LIST: &str = "https://api.github.com/repos/DavidHiFi/sluice/releases?per_page=20";
+
+/// The tag this build was cut from. A nightly build has it compiled in.
+pub fn build_tag() -> String {
+    match option_env!("SLUICE_BUILD_TAG") {
+        Some(tag) if !tag.trim().is_empty() => tag.trim().to_string(),
+        _ => format!("v{}", env!("CARGO_PKG_VERSION")),
+    }
+}
+
+/// What About shows. The leading v is the tag's, not part of the number.
+pub fn shown_version() -> String {
+    build_tag().trim_start_matches(['v', 'V']).to_string()
+}
+
+fn saved_channel() -> String {
+    let Some(path) = manager().map(|m| m.data_dir().join("update-channel.txt")) else {
+        return "stable".into();
+    };
+    match std::fs::read_to_string(path) {
+        Ok(text) if text.trim() == "nightly" => "nightly".into(),
+        _ => "stable".into(),
+    }
+}
+
+fn wants_nightly(app: &AppWindow) -> bool {
+    app.global::<Update>().get_channel().as_str() == "nightly"
+}
 
 /// True when `tag` (like v1.4.0) is a later version than `current`.
 pub fn is_newer(tag: &str, current: &str) -> bool {
@@ -438,6 +487,51 @@ pub fn is_newer(tag: &str, current: &str) -> bool {
     false
 }
 
+/// Date and run from a tag like v0.3.0-nightly.20261226.4.
+fn nightly_stamp(tag: &str) -> Option<(u64, u64)> {
+    let rest = tag.to_ascii_lowercase().split_once("-nightly.")?.1;
+    let mut bits = rest.split('.').filter(|part| !part.is_empty());
+    let date = bits.next()?.parse().ok()?;
+    let run = bits.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    Some((date, run))
+}
+
+/// A nightly is newer when its number is later, or the number matches and its date is later.
+/// A preview is never offered over a finished build with a higher number.
+pub fn nightly_is_newer(tag: &str, current: &str) -> bool {
+    if tag.is_empty() || tag.eq_ignore_ascii_case(current) {
+        return false;
+    }
+    if is_newer(tag, current) {
+        return true;
+    }
+    if is_newer(current, tag) {
+        return false;
+    }
+    match (nightly_stamp(tag), nightly_stamp(current)) {
+        (Some(offered), Some(have)) => offered > have,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+fn is_plain_version(tag: &str) -> bool {
+    let rest = tag.trim().trim_start_matches(['v', 'V']);
+    let mut parts = rest.split('.');
+    (0..3).all(|_| parts.next().is_some_and(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))) && parts.next().is_none()
+}
+
+pub fn release_is_newer(tag: &str, current: &str, nightly: bool) -> bool {
+    if nightly {
+        return nightly_is_newer(tag, current);
+    }
+    if is_newer(tag, current) {
+        return true;
+    }
+    // A finished release replaces a preview of the same number. An older number does not.
+    is_plain_version(tag) && nightly_stamp(current).is_some() && !is_newer(current, tag)
+}
+
 /// The first visit to the About page checks once.
 pub fn check_update_once(app: &AppWindow) {
     if !UPDATE_CHECKED.with(|c| c.replace(true)) {
@@ -454,18 +548,21 @@ fn check_update(app: &AppWindow) {
     u.set_checking(true);
     u.set_tone(0);
     u.set_status("Looking for a new version".into());
+    let nightly = wants_nightly(app);
+    let current = build_tag();
     let weak = app.as_weak();
     tokio::spawn(async move {
-        let result = latest_release().await;
+        let result = find_release(nightly).await;
         let _ = weak.upgrade_in_event_loop(move |app| {
             let u = app.global::<Update>();
             u.set_checking(false);
             let (text, tone, offer) = match result {
-                Ok(Some(release)) if is_newer(&release.tag, env!("CARGO_PKG_VERSION")) => match release.offer() {
+                Ok(Some(release)) if release_is_newer(&release.tag, &current, nightly) => match release.offer() {
                     Some(offer) => (format!("Version {} is out.", release.shown()), 2, Some(offer)),
                     None => (format!("Version {} is out, but its installer is missing.", release.shown()), 4, None),
                 },
                 Ok(Some(_)) => ("You have the newest version.".to_string(), 1, None),
+                Ok(None) if nightly => ("No nightly build yet.".to_string(), 0, None),
                 Ok(None) => ("No public release yet.".to_string(), 0, None),
                 Err(e) => (format!("Could not check: {e}"), 4, None),
             };
@@ -524,8 +621,9 @@ impl ListedRelease {
 
     fn offer(&self) -> Option<UpdateOffer> {
         let (name, sum) = pick_setup(self.files.iter().map(|(name, _)| name.as_str()))?;
+        let sum = sum?;
         let asset_url = self.files.iter().find(|(n, _)| n == name)?.1.clone();
-        let sum_url = sum.and_then(|sum| self.files.iter().find(|(n, _)| n == sum).map(|(_, url)| url.clone())).unwrap_or_default();
+        let sum_url = self.files.iter().find(|(n, _)| n == sum).map(|(_, url)| url.clone())?;
         Some(UpdateOffer { asset_url, sum_url })
     }
 }
@@ -572,10 +670,10 @@ fn trusted_host(host: Option<&str>) -> bool {
     matches!(host, Some(host) if host == "github.com" || host.ends_with(".githubusercontent.com"))
 }
 
-async fn latest_release() -> Result<Option<ListedRelease>, String> {
+async fn find_release(nightly: bool) -> Result<Option<ListedRelease>, String> {
     let client = github_client()?;
     let resp = client
-        .get(RELEASES)
+        .get(if nightly { RELEASE_LIST } else { RELEASES })
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -587,7 +685,27 @@ async fn latest_release() -> Result<Option<ListedRelease>, String> {
         return Err(format!("GitHub answered {}", resp.status().as_u16()));
     }
     let v: serde_json::Value = resp.json().await.map_err(|_| "GitHub sent something unexpected".to_string())?;
-    Ok(release_from(&v))
+    Ok(pick_release(&v, nightly))
+}
+
+/// Stable reads the latest finished release. Nightly reads the newest prerelease whose tag says nightly.
+pub fn pick_release(v: &serde_json::Value, nightly: bool) -> Option<ListedRelease> {
+    if !nightly {
+        return release_from(v);
+    }
+    v.as_array()?.iter().find_map(|item| {
+        let draft = item.get("draft").and_then(|p| p.as_bool()).unwrap_or(false);
+        let pre = item.get("prerelease").and_then(|p| p.as_bool()).unwrap_or(false);
+        let tag = item.get("tag_name").and_then(|t| t.as_str()).unwrap_or("");
+        if !(pre && !draft && tag.to_ascii_lowercase().contains("nightly")) {
+            return None;
+        }
+        let release = release_from(item)?;
+        if release.offer().is_none() {
+            return None;
+        }
+        Some(release)
+    })
 }
 
 fn release_from(v: &serde_json::Value) -> Option<ListedRelease> {
@@ -957,6 +1075,36 @@ mod tests {
         assert!(!is_newer("1.0.9", "1.1.0"));
         assert!(!is_newer("nightly", "0.1.0"));
         assert!(is_newer("v0.2.0-beta", "0.1.0"));
+        assert!(nightly_is_newer("v0.2.0-nightly.20261226.2", "v0.2.0-nightly.20261225.9"));
+        assert!(!nightly_is_newer("v0.2.0-nightly.20261225.9", "v0.2.0-nightly.20261226.2"));
+        assert!(nightly_is_newer("v0.2.0-nightly.20261226.10", "v0.2.0-nightly.20261226.9"));
+        assert!(!nightly_is_newer("v0.2.0-nightly.20261225.1", "v0.2.0-nightly.20261225.1"));
+        assert!(!nightly_is_newer("v0.1.9-nightly.20261226.1", "v0.2.0"));
+        assert!(nightly_is_newer("v0.3.0-nightly.20261226.1", "v0.2.0"));
+        assert!(nightly_is_newer("v0.2.0-nightly.20261226.1", "v0.2.0"));
+        assert!(release_is_newer("v0.2.1", "v0.2.0", false));
+        assert!(!release_is_newer("v0.2.0-nightly.20261226.1", "v0.2.0", false));
+        assert!(release_is_newer("v0.3.0", "v0.3.0-nightly.20261226.4", false));
+        assert!(!release_is_newer("v0.2.1", "v0.3.0-nightly.20261226.4", false));
+    }
+
+    #[test]
+    fn nightly_list_skips_finished_releases() {
+        let file = |tag: &str, name: &str| serde_json::json!({
+            "name": name,
+            "browser_download_url": format!("https://github.com/DavidHiFi/sluice/releases/download/{tag}/{name}"),
+        });
+        let v = serde_json::json!([
+            {"tag_name": "v0.3.0-nightly.20261227.1", "prerelease": true, "draft": true, "assets": [file("v0.3.0-nightly.20261227.1", "sluice-setup.exe"), file("v0.3.0-nightly.20261227.1", "sluice-setup.exe.sha256")]},
+            {"tag_name": "v0.2.1", "prerelease": false, "assets": []},
+            {"tag_name": "v0.3.0-nightly.20261226.4", "prerelease": true, "draft": false, "assets": [file("v0.3.0-nightly.20261226.4", "sluice-setup.exe")]},
+            {"tag_name": "v0.3.0-nightly.20261226.3", "prerelease": true, "assets": [file("v0.3.0-nightly.20261226.3", "sluice-setup.exe"), file("v0.3.0-nightly.20261226.3", "sluice-setup.exe.sha256")]},
+            {"tag_name": "v0.3.0-nightly.20261225.1", "prerelease": true, "assets": []}
+        ]);
+        let picked = pick_release(&v, true).unwrap();
+        assert_eq!(picked.tag, "v0.3.0-nightly.20261226.3");
+        assert!(picked.offer().is_some());
+        assert!(pick_release(&serde_json::json!([]), true).is_none());
     }
 
     #[test]

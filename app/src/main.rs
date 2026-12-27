@@ -52,6 +52,10 @@ struct View {
     toast_gen: u64,
     history: Vec<String>,
     hist_idx: usize,
+    /// The torrent whose live detail was last copied, and when, so a busy swarm
+    /// does not rebuild that pane on every list tick.
+    detail_id: Option<i64>,
+    detail_at: Option<std::time::Instant>,
 }
 
 /// Flags and hand-offs written by the background threads, read by the window timer.
@@ -146,6 +150,8 @@ fn main() -> Result<()> {
         toast_gen: 0,
         history: vec!["list".into()],
         hist_idx: 0,
+        detail_id: None,
+        detail_at: None,
     }));
 
     {
@@ -153,7 +159,7 @@ fn main() -> Result<()> {
         ui.set_rows(ModelRc::from(view.borrow().rows.clone()));
         ui.set_api_up(api_up);
         ui.set_api_text(api_text.into());
-        ui.set_version(env!("CARGO_PKG_VERSION").into());
+        ui.set_version(extras::shown_version().into());
     }
 
     listen(&manager, shared.clone(), app.as_weak());
@@ -671,38 +677,47 @@ fn refresh(app: &AppWindow, v: &mut View) {
         count: if n > 0 { n.to_string().into() } else { SharedString::new() },
         busy,
     };
-    ui.set_views(ModelRc::new(VecModel::from(vec![
-        nav("all", "All downloads", 0xf03a, all.len(), false),
-        nav("running", "Downloading", 0xf019, running_now + waiting, running_now > 0),
-        nav("done", "Finished", 0xf058, count(&|d| d.status == Status::Completed), false),
-        nav("unfinished", "Unfinished", 0xf017, count(&|d| d.status != Status::Completed), false),
-    ])));
-    ui.set_types(ModelRc::new(VecModel::from(
+    publish_nav(
+        ui.get_views(),
+        vec![
+            nav("all", "All downloads", 0xf03a, all.len(), false),
+            nav("running", "Downloading", 0xf019, running_now + waiting, running_now > 0),
+            nav("done", "Finished", 0xf058, count(&|d| d.status == Status::Completed), false),
+            nav("unfinished", "Unfinished", 0xf017, count(&|d| d.status != Status::Completed), false),
+        ],
+        |m| ui.set_views(m),
+    );
+    publish_nav(
+        ui.get_types(),
         categories
             .iter()
             .map(|c| nav(&format!("cat:{}", c.id), &c.name, category_icon(&c.icon), count(&|d| d.category_id == Some(c.id)), false))
-            .collect::<Vec<_>>(),
-    )));
-    ui.set_queues_nav(ModelRc::new(VecModel::from(
-        queues
-            .iter()
-            .map(|q| nav(&format!("queue:{}", q.id), &q.name, 0xf0ae, q.items.len(), active.contains(&q.id)))
-            .collect::<Vec<_>>(),
-    )));
+            .collect(),
+        |m| ui.set_types(m),
+    );
+    publish_nav(
+        ui.get_queues_nav(),
+        queues.iter().map(|q| nav(&format!("queue:{}", q.id), &q.name, 0xf0ae, q.items.len(), active.contains(&q.id))).collect(),
+        |m| ui.set_queues_nav(m),
+    );
     let torrents: Vec<&DownloadView> = all.iter().filter(|d| d.torrent).collect();
     let tcount = |key: &str| torrents.iter().filter(|d| torrent_filter(key, d)).count();
     let any_active = tcount("t:active") > 0;
-    ui.set_torrent_nav(ModelRc::new(VecModel::from(vec![
-        nav("t:all", "All torrents", 0xf076, torrents.len(), false),
-        nav("t:downloading", "Downloading", 0xf019, tcount("t:downloading"), any_active),
-        nav("t:seeding", "Seeding", 0xf093, tcount("t:seeding"), false),
-        nav("t:completed", "Completed", 0xf058, tcount("t:completed"), false),
-        nav("t:paused", "Paused", 0xf04c, tcount("t:paused"), false),
-        nav("t:active", "Active", 0xf0e7, tcount("t:active"), false),
-        nav("t:inactive", "Inactive", 0xf186, tcount("t:inactive"), false),
-        nav("t:stalled", "Stalled", 0xf28b, tcount("t:stalled"), false),
-        nav("t:errored", "Errored", 0xf06a, tcount("t:errored"), false),
-    ])));
+    publish_nav(
+        ui.get_torrent_nav(),
+        vec![
+            nav("t:all", "All torrents", 0xf076, torrents.len(), false),
+            nav("t:downloading", "Downloading", 0xf019, tcount("t:downloading"), any_active),
+            nav("t:seeding", "Seeding", 0xf093, tcount("t:seeding"), false),
+            nav("t:completed", "Completed", 0xf058, tcount("t:completed"), false),
+            nav("t:paused", "Paused", 0xf04c, tcount("t:paused"), false),
+            nav("t:active", "Active", 0xf0e7, tcount("t:active"), false),
+            nav("t:inactive", "Inactive", 0xf186, tcount("t:inactive"), false),
+            nav("t:stalled", "Stalled", 0xf28b, tcount("t:stalled"), false),
+            nav("t:errored", "Errored", 0xf06a, tcount("t:errored"), false),
+        ],
+        |m| ui.set_torrent_nav(m),
+    );
     let torrent_mode = filter.starts_with("t:");
     ui.set_torrent_mode(torrent_mode);
     let filter_queue = filter.strip_prefix("queue:").and_then(|n| n.parse::<i64>().ok());
@@ -742,9 +757,19 @@ fn refresh(app: &AppWindow, v: &mut View) {
     refresh_detail(app, v, decimal, &now);
 }
 
+/// Replaces a side list only when a row changed. Rebuilding it on every
+/// progress tick froze the window while a download was moving.
+fn publish_nav(old: ModelRc<NavEntry>, next: Vec<NavEntry>, set: impl FnOnce(ModelRc<NavEntry>)) {
+    let same = old.row_count() == next.len()
+        && old.iter().zip(&next).all(|(a, b)| a.key == b.key && a.label == b.label && a.icon == b.icon && a.count == b.count && a.busy == b.busy);
+    if !same {
+        set(ModelRc::new(VecModel::from(next)));
+    }
+}
+
 /// Fills the details pane from the one selected torrent: live figures while it runs,
 /// what the list knows when it does not.
-fn refresh_detail(app: &AppWindow, v: &View, decimal: bool, now: &chrono::DateTime<chrono::Local>) {
+fn refresh_detail(app: &AppWindow, v: &mut View, decimal: bool, now: &chrono::DateTime<chrono::Local>) {
     let d = app.global::<Detail>();
     let one = if app.global::<Ui>().get_torrent_mode() {
         let sel: Vec<&DownloadView> = v.shown.iter().filter(|d| v.selected.contains(&d.id)).collect();
@@ -756,11 +781,19 @@ fn refresh_detail(app: &AppWindow, v: &View, decimal: bool, now: &chrono::DateTi
         None
     };
     let Some(item) = one else {
+        v.detail_id = None;
         if d.get_has() {
             d.set_has(false);
         }
         return;
     };
+    let due = v.detail_id != Some(item.id) || v.detail_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1));
+    if !due {
+        d.set_status(make_row(&item, false, &[], decimal, now).status);
+        return;
+    }
+    v.detail_id = Some(item.id);
+    v.detail_at = Some(std::time::Instant::now());
     let live = v.manager.torrent_detail(item.id);
     let text = |s: String| SharedString::from(s);
     let size = |n: u64| text(fmt::size(n, decimal));
@@ -803,7 +836,11 @@ fn refresh_detail(app: &AppWindow, v: &View, decimal: bool, now: &chrono::DateTi
                     up: size(p.uploaded),
                 })
                 .collect();
-            d.set_peer_list(ModelRc::new(VecModel::from(peers)));
+            let same_peers = d.get_peer_list().row_count() == peers.len()
+                && d.get_peer_list().iter().zip(&peers).all(|(a, b)| a.address == b.address && a.client == b.client && a.kind == b.kind && a.down == b.down && a.up == b.up);
+            if !same_peers {
+                d.set_peer_list(ModelRc::new(VecModel::from(peers)));
+            }
             let files: Vec<TFile> = t
                 .files
                 .iter()

@@ -282,8 +282,10 @@ export global Update {
     in property <bool> checking;
     in property <bool> has-update;
     in property <string> url;
+    in property <string> channel: "stable";
     callback check();
     callback install();
+    callback pick-channel(string);
 }
 
 // Checking a finished file against the value a site lists.
@@ -2961,6 +2963,12 @@ component AboutPage inherits Rectangle {
                         }
                         if Update.has-update: Button { text: "Get it"; icon: Glyph.download; primary: true; enabled: !Update.checking; clicked => { Update.install(); } }
                         Button { text: "Check for updates"; icon: Glyph.refresh; enabled: !Update.checking; clicked => { Update.check(); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button { text: "Stable"; primary: Update.channel == "stable"; enabled: !Update.checking; clicked => { Update.pick-channel("stable"); } }
+                        Button { text: "Nightly"; primary: Update.channel == "nightly"; enabled: !Update.checking; clicked => { Update.pick-channel("nightly"); } }
                     }
                 }
             }
