@@ -28,7 +28,7 @@ foreach ($pass in 1, 2) {
 $env:SLINT_BACKEND = 'winit-software'
 $process = Start-Process -FilePath $app -ArgumentList '--background' -WindowStyle Hidden -PassThru
 try {
-    Start-Sleep -Seconds 4
+    Start-Sleep -Seconds 7
     if ($process.HasExited) { throw 'The installed app exited.' }
     Invoke-CheckedProgram $app @('list')
     if ($env:SLUICE_BUILD_TAG -notlike '*nightly*') {

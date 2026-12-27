@@ -33,7 +33,7 @@ pub fn helpers_ready(data_dir: &Path, audio_only: bool) -> bool {
 pub const TOOLS_ASSET: &str = "sdm-video-tools-windows.zip";
 
 fn tools_release_url() -> String {
-    "https://github.com/DavidHiFi/sluice/releases/latest/download/sdm-video-tools-windows.zip"
+    "https://github.com/DavidHiFi/sluice/releases/download/v0.2.0/sdm-video-tools-windows.zip"
         .to_string()
 }
 
@@ -60,6 +60,12 @@ pub async fn update(data_dir: &Path) -> Result<String> {
         .bytes()
         .await
         .context("the helpers download stopped part way")?;
+    // This pack is distributed separately. Verify it before extracting any executable.
+    let digest = crate::checksum::hash_bytes(crate::checksum::HashKind::Sha256, &bytes)?;
+    anyhow::ensure!(
+        digest == "9110e747a9ac55ae3fe8359159c7da346caf9932c2a2b08847ceae12e2ef140a",
+        "The video tools did not match their checksum. Your existing tools are unchanged."
+    );
     let staging = dir.join("update");
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;

@@ -461,6 +461,7 @@ fn saved_channel() -> String {
     };
     match std::fs::read_to_string(path) {
         Ok(text) if text.trim() == "nightly" => "nightly".into(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && nightly_stamp(&build_tag()).is_some() => "nightly".into(),
         _ => "stable".into(),
     }
 }
@@ -489,11 +490,14 @@ pub fn is_newer(tag: &str, current: &str) -> bool {
 
 /// Date and run from a tag like v0.3.0-nightly.20261226.4.
 fn nightly_stamp(tag: &str) -> Option<(u64, u64)> {
-    let rest = tag.to_ascii_lowercase().split_once("-nightly.")?.1;
-    let mut bits = rest.split('.').filter(|part| !part.is_empty());
-    let date = bits.next()?.parse().ok()?;
-    let run = bits.next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    Some((date, run))
+    let lower = tag.to_ascii_lowercase();
+    let (version, rest) = lower.split_once("-nightly.")?;
+    let (date, run) = rest.split_once('.')?;
+    if !is_plain_version(version) || date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit())
+        || !run.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((date.parse().ok()?, run.parse().ok()?))
 }
 
 /// A nightly is newer when its number is later, or the number matches and its date is later.
@@ -691,13 +695,16 @@ async fn find_release(nightly: bool) -> Result<Option<ListedRelease>, String> {
 /// Stable reads the latest finished release. Nightly reads the newest prerelease whose tag says nightly.
 pub fn pick_release(v: &serde_json::Value, nightly: bool) -> Option<ListedRelease> {
     if !nightly {
-        return release_from(v);
+        if v["draft"].as_bool() == Some(true) || v["prerelease"].as_bool() == Some(true) {
+            return None;
+        }
+        return release_from(v).filter(|release| is_plain_version(&release.tag));
     }
     v.as_array()?.iter().find_map(|item| {
         let draft = item.get("draft").and_then(|p| p.as_bool()).unwrap_or(false);
         let pre = item.get("prerelease").and_then(|p| p.as_bool()).unwrap_or(false);
         let tag = item.get("tag_name").and_then(|t| t.as_str()).unwrap_or("");
-        if !(pre && !draft && tag.to_ascii_lowercase().contains("nightly")) {
+        if !pre || draft || nightly_stamp(tag).is_none() {
             return None;
         }
         let release = release_from(item)?;
@@ -1074,6 +1081,9 @@ mod tests {
         assert!(!is_newer("v1.1.0", "1.1.0"));
         assert!(!is_newer("1.0.9", "1.1.0"));
         assert!(!is_newer("nightly", "0.1.0"));
+        assert_eq!(nightly_stamp("v0.2.1-nightly.20261227.52047837891"), Some((20261227, 52047837891)));
+        assert_eq!(nightly_stamp("v0.2.1-nightly.20261227."), None);
+        assert_eq!(nightly_stamp("v0.2.1-nightly.20261227.32.extra"), None);
         assert!(is_newer("v0.2.0-beta", "0.1.0"));
         assert!(nightly_is_newer("v0.2.0-nightly.20261226.2", "v0.2.0-nightly.20261225.9"));
         assert!(!nightly_is_newer("v0.2.0-nightly.20261225.9", "v0.2.0-nightly.20261226.2"));
@@ -1086,6 +1096,20 @@ mod tests {
         assert!(!release_is_newer("v0.2.0-nightly.20261226.1", "v0.2.0", false));
         assert!(release_is_newer("v0.3.0", "v0.3.0-nightly.20261226.4", false));
         assert!(!release_is_newer("v0.2.1", "v0.3.0-nightly.20261226.4", false));
+    }
+
+    #[test]
+    fn stable_never_offers_an_unfinished_release() {
+        let mut item = serde_json::json!({"tag_name": "v0.3.0-nightly.20261227.42"});
+        assert!(pick_release(&item, false).is_none());
+        item["tag_name"] = "v0.3.0".into();
+        item["prerelease"] = true.into();
+        assert!(pick_release(&item, false).is_none());
+        item["prerelease"] = false.into();
+        item["draft"] = true.into();
+        assert!(pick_release(&item, false).is_none());
+        item["draft"] = false.into();
+        assert!(pick_release(&item, false).unwrap().offer().is_none());
     }
 
     #[test]

@@ -14,7 +14,10 @@ use slint::ComponentHandle;
 
 slint::include_modules!();
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = match option_env!("SLUICE_BUILD_TAG") {
+    Some(tag) => tag,
+    None => env!("CARGO_PKG_VERSION"),
+};
 const APP_EXE: &str = "sluice.exe";
 const HOST_EXE: &str = "sluice-host.exe";
 const UNINSTALL_EXE: &str = "uninstall.exe";
